@@ -1,9 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// IMPORTANT: this must match your GitHub repository name, with slashes on both sides.
-// If your repository is called "replay", leave it as is.
+// base "./" makes the site work at any address:
+// replaysports.dev (Cloudflare) and cmoshea9.github.io/replay (GitHub Pages backup).
 export default defineConfig({
   plugins: [react()],
-  base: "/replay/",
+  base: "./",
 });

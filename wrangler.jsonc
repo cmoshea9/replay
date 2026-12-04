@@ -1,0 +1,10 @@
+// Cloudflare settings for Replay. For now Cloudflare only serves the built site.
+// The back-end (keys, script and audio) gets added here in the next step.
+{
+  "name": "replay",
+  "compatibility_date": "2026-12-04",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}
