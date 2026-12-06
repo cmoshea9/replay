@@ -31,6 +31,56 @@ const STYLE =
 const guardFor = (mode) =>
   `\n\nOutput rules: return only the words to be spoken aloud, with no headings, labels, markdown, or stage directions. Use only facts present in the data; if something is not in the data, leave it out. ${EXTRAS[mode]} ${STYLE} Stay under ${WORD_LIMITS[mode]} words and finish on a complete sentence.`;
 
+/* ---------- Style notes for each sport ----------
+   Added after the locked prompt and output rules. NFL has none: its scripts are
+   already tuned by the rules above. Each note only asks for things the game data
+   actually contains today. */
+const SPORT_NOTES = {
+  NBA: "For NBA games: the data has scores by quarter but no play-by-play, so do not describe scoring runs or lead changes, and do not invent them. Use periodScores to show how each game turned: a fourth quarter where the trailing team outscored the other, a big quarter that broke a game open, or a close game decided late. Only claim a swing that the quarter scores show. A fifth period or later means overtime. Lead with the top scorer's points, and mention rebounds or assists only when they stand out.",
+  NHL: "For NHL games: goals are rare, so tell each story through them. Use scoringPlays to say who scored the tying and winning goals and in which period. If the game detail shows OT or SO, make the overtime winner or the shootout the centerpiece of that game. Call a goal a power-play or short-handed goal only if the play text says so. Mention a goalie only if one appears in topPerformers with a stat, and never guess save totals.",
+  MLB: "For MLB games: pick the angle that fits each game. A pitchers' duel when runs were scarce and a pitcher stands out in topPerformers; home runs and big innings, using scoringPlays and periodScores to name the inning that swung it; or late-inning drama, meaning a lead change in the seventh inning or later, a comeback, or a walk-off. Only call it a walk-off if the home team's last scoring play came in the final inning and put them ahead. Mention a save only if the data names one. Say innings the way they are spoken, like 'the bottom of the eighth'.",
+};
+
+/* ---------- Replay's AI hosts and weekly segments ----------
+   Suggested by a tester (Dec 6). Names checked against real athletes and broadcasters. */
+const HOSTS = {
+  NFL: { name: "Hank Mercer", sport: "football", phrases: ["Coffee's hot, the film's rolling.", "Let's go to the tape."] },
+  NBA: { name: "Dez Carter", sport: "basketball", phrases: ["Let's run it back.", "Here's how it went down on the hardwood."] },
+  MLB: { name: "Sully O'Brien", sport: "baseball", phrases: ["Pull up a seat in the bleachers.", "Let's go around the horn."] },
+  NHL: { name: "Gus Whitlow", sport: "hockey", phrases: ["Drop the puck.", "Let's head to the ice."] },
+  MINE: { name: "Riley Shaw", sport: "your teams", phrases: ["Let's check in on your squads."] },
+};
+
+// League Recaps and Single Team reviews use that sport's host; My Teams uses Riley.
+function hostNoteFor(mode, data) {
+  const sport = mode === "league" ? data && data.sport : mode === "single" ? data && data.lastGame && data.lastGame.sport : null;
+  const h = mode === "myteams" ? HOSTS.MINE : HOSTS[sport];
+  if (!h) return "";
+  const phrases = h.phrases.map((p) => `'${p}'`).join(" and ");
+  const signOff = sport === "NFL" ? "'That's your Instant Replay. See you next Monday morning.'" : "'That's your Instant Replay.'";
+  return `\n\nHost: you are ${h.name}, Replay's AI host for ${h.sport}. In the opening lines, introduce yourself as Replay's AI host, for example 'I'm ${h.name}, your Replay AI host.' Work in ${h.phrases.length > 1 ? "these catchphrases where they fit" : "this catchphrase where it fits"} naturally, using each one at most once: ${phrases} End with this exact sign-off: ${signOff}`;
+}
+
+// Three short segments in League Recaps, after the games and before the closing take.
+function segmentNoteFor(mode, data) {
+  if (mode !== "league") return "";
+  const span = data && data.sport === "NFL" ? "Week" : "Night";
+  return `\n\nSegments: after recapping the games and before the closing take, run three short Replay segments in this order, each introduced by its name. First, 'Replay's Game of the ${span}': the closest or most dramatic finish, using the scores and storyline, and say in a sentence or two why it earns the spot. Second, 'Replay's Player of the ${span}': one player from topPerformers, with the stat that earned it. Third, 'Replay's Play of the ${span}': one play from scoringPlays, described as it happened; if no game has scoringPlays, skip this one. Choose only from the games in the data. Refer back briefly to games you already covered instead of retelling them. Keep each segment to two or three sentences. These are Replay's own picks, not official league awards, so never call them official.`;
+}
+
+// Which sports are in this episode's data (works for all three episode types).
+function sportsIn(data) {
+  const found = new Set();
+  if (data && typeof data.sport === "string") found.add(data.sport);
+  if (data && Array.isArray(data.games)) data.games.forEach((g) => g && typeof g.sport === "string" && found.add(g.sport));
+  if (data && data.lastGame && typeof data.lastGame.sport === "string") found.add(data.lastGame.sport);
+  return [...found];
+}
+function sportNotesFor(data) {
+  const notes = sportsIn(data).map((sp) => SPORT_NOTES[sp]).filter(Boolean);
+  return notes.length ? "\n\n" + notes.join(" ") : "";
+}
+
 /* ---------- Helpers ---------- */
 const json = (body, status = 200) => Response.json(body, { status });
 
@@ -47,7 +97,7 @@ function buildPrompt({ mode, data, teamList, teamName }) {
   if (mode === "league") prompt = PROMPTS.league.replace("{game_data}", () => dataText);
   else if (mode === "myteams") prompt = PROMPTS.myteams.replace("{team_list}", () => teamList).replace("{game_data}", () => dataText);
   else prompt = PROMPTS.single.replace("{team_name}", () => teamName).replace("{game_data}", () => dataText);
-  return prompt + guardFor(mode);
+  return prompt + guardFor(mode) + sportNotesFor(data) + hostNoteFor(mode, data) + segmentNoteFor(mode, data);
 }
 
 /* ---------- Admin ---------- */
