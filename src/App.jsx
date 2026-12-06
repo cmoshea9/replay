@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   Settings, Plus, X, Play, Pause, RotateCcw, RotateCw, Trash2, ChevronLeft, ChevronRight,
-  Star, FileText, Check, Loader2, Users, Trophy, Search, Mic, Volume2,
+  Star, FileText, Check, Loader2, Users, Trophy, Search, Mic, Volume2, Download,
 } from "lucide-react";
 
 /* ==========================================================================
@@ -44,26 +44,9 @@ const MODES = [
   { id: "single", title: "Single team review", blurb: "One team, one game, more detail.", icon: Users },
 ];
 
-/* ---------- Claude prompts (locked in the project brief) ---------- */
-const PROMPTS = {
-  league:
-    "You are a sports broadcaster writing a podcast script. Use the game data below to write a lively, conversational 5-minute recap. Structure: (1) punchy intro with sport and week/date, (2) recap each game in 2-3 sentences with score, standout player, and one key moment, (3) closing take on the biggest storyline. Write for audio — no bullet points, natural speech rhythm. Only use facts from the data provided, never invent stats. Data: {game_data}",
-  myteams:
-    "You are a personal sports broadcaster for a fan whose favorite teams are {team_list}. Using only the game data below, write a 3-5 minute personalized podcast recap focused on their teams. Lead with their teams' results, include emotional context (big win, tough loss, strong performance), briefly mention key rival results only if relevant. Conversational tone, written for audio. Data: {game_data}",
-  single:
-    "You are a beat reporter covering {team_name}. Write a 3-minute audio segment about their most recent game using the data below. Cover: final score, key performers with stats, turning point of the game, and one forward-looking sentence about their next matchup. Conversational, energetic tone. Data: {game_data}",
-};
-// Appended to every prompt: keeps output TTS-ready and grounded in ESPN data only, and asks for stats and key plays.
-const WORD_LIMITS = { league: 850, myteams: 700, single: 450 };
-const EXTRAS = {
-  league: "Give every game at least one concrete stat for its standout player, taken from topPerformers. Spend extra time on the games with a comeback, overtime, a lead change, or a big play, using the storyline and scoringPlays fields, and describe what actually happened in those plays. Name one top play of the week. Only call something a comeback if the storyline data shows the winner overcame a deficit. For NFL games, say the week number (for example, Week 5) instead of dates or a date range. Other sports do not need a week number.",
-  myteams: "Include specific stats for the standout players, and describe the key plays and any comeback or lead changes using the storyline and scoringPlays fields. Only call something a comeback if the storyline data shows the winner overcame a deficit. For NFL games, say the week number (for example, Week 5) instead of dates or a date range. Other sports do not need a week number.",
-  single: "Use scoringPlays and storyline to explain the turning point and any comeback, and include specific stats for the key performers. If it is an NFL game, say which week it was (for example, Week 5); other sports do not need a week number.",
-};
-const STYLE =
-  "Style: sound like a friend who watched every game and is telling a buddy about it over coffee, not someone reading a stat sheet. Use contractions, and mix short punchy sentences with an occasional longer one. Do not go through the games in the order given or start every segment the same way. Open with the most dramatic games, group related stories together (comebacks, shootouts, blowouts, overtime finishes), and use natural spoken transitions like 'Meanwhile', 'Speaking of comebacks', or 'Not everybody had it that tough'. Give the big games real story: how it started, what turned it, how it ended. Move quickly through lopsided or quiet games in a sentence or two. Weave stats into the story instead of listing them, with no more than two or three numbers per game, and lead with the most surprising one. Show excitement through what actually happened rather than filler like 'wow', 'oh my goodness', or 'incredible'. Write numbers and names the way they are spoken aloud, such as 'a hundred and thirty-four yards', and drop suffixes like Junior or the Third. Never read out a list.";
-const guardFor = (mode) =>
-  `\n\nOutput rules: return only the words to be spoken aloud, with no headings, labels, markdown, or stage directions. Use only facts present in the data; if something is not in the data, leave it out. ${EXTRAS[mode]} ${STYLE} Stay under ${WORD_LIMITS[mode]} words and finish on a complete sentence.`;
+/* ---------- Claude prompts ----------
+   The three locked prompts and the output rules now live on Replay's server,
+   in worker/index.js, so the Anthropic key never reaches the browser. */
 
 /* ---------- Helpers ---------- */
 const pad = (n) => String(n).padStart(2, "0");
@@ -85,6 +68,24 @@ const windowLabel = (tab, anchor) => {
   if (tab === "nfl") { const st = nflWeekStart(anchor); return `${fmtShort(st)} to ${fmtShort(addDays(st, 6))}`; }
   if (tab === "mine") return `${fmtShort(addDays(anchor, -6))} to ${fmtShort(anchor)}`;
   return fmtLong(anchor);
+};
+// ElevenLabs bills by character. Turbo costs 0.5 to 1 credit per character, so Replay counts 1 to stay safe.
+const estCredits = (ep) => ep.chars || (ep.script || "").length;
+const fmtNum = (n) => Math.round(n).toLocaleString();
+// Credits reset on the same day each month (the day the ElevenLabs plan started).
+const cycleStartFor = (resetDay, now = new Date()) => {
+  const d = Math.min(Math.max(1, Number(resetDay) || 1), 28);
+  let s = new Date(now.getFullYear(), now.getMonth(), d);
+  if (s > now) s = new Date(now.getFullYear(), now.getMonth() - 1, d);
+  return s.getTime();
+};
+// A safe file name for downloads, such as "Replay - NFL Week 10 recap.mp3".
+const fileNameFor = (ep) => `Replay - ${String(ep.title || "episode").replace(/[\\/:*?"<>|]+/g, "").trim()}.mp3`;
+// Shown under the script only, never read aloud. Older episodes fall back to when they were made.
+const sourceLine = (ep) => {
+  const t = new Date(ep.fetchedAt || ep.createdAt);
+  const when = t.toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+  return `Source: ESPN scoreboard, ${when}${ep.fetchedAt ? "" : " (time the episode was made)"}`;
 };
 const scoreOf = (s) => (s && typeof s === "object" ? s.displayValue ?? s.value : s);
 
@@ -335,27 +336,23 @@ async function fetchTeamData(team) {
 /* ==========================================================================
    LAYER 2 — Claude script generation
    ========================================================================== */
-async function callClaude(prompt, apiKey, mode) {
-  const r = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
-      "anthropic-dangerous-direct-browser-access": "true",
-    },
-    body: JSON.stringify({
-      model: "claude-sonnet-4-6",
-      max_tokens: 2000,
-      messages: [{ role: "user", content: prompt + guardFor(mode) }],
-    }),
-  });
-  if (r.status === 401) throw new Error("Your Anthropic API key was rejected. Check it in Settings.");
-  if (!r.ok) throw new Error(`Script generation failed (${r.status}).`);
-  const d = await r.json();
-  const text = (d.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
-  if (!text) throw new Error("Claude returned an empty script.");
-  return text;
+// Asks Replay's server to write the script. The server holds the prompts and the key.
+async function requestScript(payload) {
+  let r;
+  try {
+    r = await fetch("/api/script", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error("Couldn't reach Replay's server. Check your connection and any ad or privacy blocker, then try again.");
+  }
+  let d = null;
+  try { d = await r.json(); } catch { /* not JSON */ }
+  if (!d) throw new Error(r.status === 404 ? "Script writing only works at replaysports.dev." : `Script generation failed (${r.status}).`);
+  if (!r.ok || !d.script) throw new Error(d.error || `Script generation failed (${r.status}).`);
+  return d.script;
 }
 
 /* ==========================================================================
@@ -530,7 +527,7 @@ export default function App() {
   const [booted, setBooted] = useState(false);
   const [favorites, setFavorites] = useState(DEFAULT_TEAMS);
   const [episodes, setEpisodes] = useState([]);
-  const [settings, setSettings] = useState({ key: "", claudeKey: "", voiceId: VOICES[0].id });
+  const [settings, setSettings] = useState({ key: "", voiceId: VOICES[0].id, creditBudget: 10000, resetDay: 1, episodeCap: 6000 });
   const [teamDir, setTeamDir] = useState({});
 
   const [tab, setTab] = useState("all");
@@ -555,6 +552,8 @@ export default function App() {
   const [rate, setRate] = useState(1);
   const [showScript, setShowScript] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [audioBusy, setAudioBusy] = useState(false);
+  const [credits, setCredits] = useState({ cycleStart: 0, used: 0 });
 
   const [showSettings, setShowSettings] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
@@ -570,8 +569,14 @@ export default function App() {
       if (t && t.length) setFavorites(t);
       const e = await store.get("replay:episodes");
       if (e) setEpisodes(e);
+      const c = await store.get("replay:credits");
+      if (c) setCredits(c);
       const s = await store.get("replay:settings");
-      if (s) { const m = { key: "", claudeKey: "", voiceId: VOICES[0].id, ...s }; setSettings(m); setDraft(m); }
+      if (s) {
+        const { claudeKey, ...rest } = s; // the Anthropic key now lives on the server, so remove any old copy from this browser
+        if (claudeKey !== undefined) store.set("replay:settings", rest);
+        const m = { key: "", voiceId: VOICES[0].id, creditBudget: 10000, resetDay: 1, episodeCap: 6000, ...rest }; setSettings(m); setDraft(m);
+      }
       setBooted(true);
     })();
     SPORT_KEYS.forEach((sp) => {
@@ -658,78 +663,117 @@ export default function App() {
     : mode === "myteams" ? `${selectedGames.length} ${selectedGames.length === 1 ? "game" : "games"} for your teams`
     : focus ? `Latest game for the ${focus.name}` : "No team selected";
 
+  /* ----- ElevenLabs credit guard ----- */
+  const cycle = cycleStartFor(settings.resetDay);
+  const usedThisCycle = credits.cycleStart === cycle ? credits.used : 0;
+  const budget = Number(settings.creditBudget) || 0;
+  const remaining = Math.max(0, budget - usedThisCycle);
+  const recordCredits = (n) => {
+    const next = { cycleStart: cycle, used: usedThisCycle + n };
+    setCredits(next); store.set("replay:credits", next);
+  };
+  // Returns a reason to skip audio, or null if the episode fits the limits.
+  const creditBlock = (cost) => {
+    const cap = Number(settings.episodeCap) || 0;
+    if (cap && cost > cap) return `This episode needs about ${fmtNum(cost)} credits, which is over your limit of ${fmtNum(cap)} per episode.`;
+    if (budget && cost > remaining) return `This episode needs about ${fmtNum(cost)} credits, but only about ${fmtNum(remaining)} are left this month.`;
+    return null;
+  };
+
   /* ----- the pipeline: ESPN → Claude → ElevenLabs ----- */
   async function generate() {
     setNotice(null); setStage(1);
     try {
-      if (!settings.claudeKey) throw new Error("Add your Anthropic API key in Settings first.");
       // 1. Fetch
-      let prompt, title, subtitle, logos;
+      let payload, title, subtitle, logos;
       const dateLabel = fmtShort(anchor);
       if (mode === "league") {
         const details = await fetchDetailsFor(selectedGames);
         const data = { sport: SPORTS[tab].label, window: windowLabel(tab, anchor), week: weekNum || undefined, games: selectedGames.map((g) => compactGame(g, details[g.id])) };
-        prompt = PROMPTS.league.replace("{game_data}", JSON.stringify(data));
+        payload = { mode: "league", data };
         title = tab === "nfl" && weekNum ? `NFL Week ${weekNum} recap` : `${SPORTS[tab].label} recap, ${dateLabel}`;
         subtitle = `${selectedGames.length} games`;
         logos = selectedGames.slice(0, 3).flatMap((g) => g.teams.slice(0, 1).map((t) => t.logo));
       } else if (mode === "myteams") {
         const details = await fetchDetailsFor(selectedGames);
         const data = { window: windowLabel("mine", anchor), games: selectedGames.map((g) => compactGame(g, details[g.id])) };
-        prompt = PROMPTS.myteams.replace("{team_list}", favTeams.map((t) => t.name).join(", ")).replace("{game_data}", JSON.stringify(data));
+        payload = { mode: "myteams", teamList: favTeams.map((t) => t.name).join(", "), data };
         title = `My Teams, ${dateLabel}`;
         subtitle = `${selectedGames.length} games`;
         logos = favTeams.slice(0, 4).map((t) => t.logo);
       } else {
         const data = await fetchTeamData(focus);
-        prompt = PROMPTS.single.replace("{team_name}", focus.name).replace("{game_data}", JSON.stringify(data));
+        payload = { mode: "single", teamName: focus.name, data };
         title = `${focus.name} review`;
         subtitle = data.lastGame.detail || data.lastGame.status;
         logos = [focus.logo];
       }
 
-      // 2. Script
+      // 2. Script (note when the ESPN data was pulled, for the source line under the script)
+      const fetchedAt = Date.now();
       setStage(2);
-      const script = await callClaude(prompt, settings.claudeKey, mode);
+      const script = await requestScript(payload);
       const words = script.split(/\s+/).length;
 
-      // 3. Audio
-      setStage(3);
-      let blob = null, audioWarn = null;
-      if (settings.key) {
-        try { blob = await synthesize(script, settings.key, settings.voiceId); }
-        catch (e) { audioWarn = `${e.message}. The script was saved, so you can retry audio from Settings.`; }
-      } else {
-        audioWarn = "Script ready. Add your ElevenLabs key in Settings to turn it into audio.";
-      }
-
-      // Save + play
+      // 3. Save the script as an episode, then make audio if it fits the credit limits.
       const id = Date.now().toString(36);
-      let duration = Math.round(words / 2.5);
-      let hasAudio = false;
-      if (blob) {
-        duration = await new Promise((res) => {
-          const a = new Audio(URL.createObjectURL(blob));
-          a.onloadedmetadata = () => res(a.duration || duration);
-          a.onerror = () => res(duration);
-        });
-        hasAudio = await audioDB.put(id, blob);
-      }
-      const ep = { id, title, subtitle, mode, createdAt: Date.now(), duration: Math.round(duration), script, hasAudio, logos: logos.filter(Boolean) };
+      const ep = {
+        id, title, subtitle, mode, sport: mode === "myteams" ? null : mode === "single" ? focus.sport : tab,
+        createdAt: Date.now(), duration: Math.round(words / 2.5), script, chars: script.length,
+        hasAudio: false, logos: logos.filter(Boolean), fetchedAt,
+      };
       const next = [ep, ...episodes];
-      const dropped = next.slice(10);
-      dropped.forEach((d) => audioDB.del(d.id));
+      next.slice(10).forEach((d) => audioDB.del(d.id));
       const kept = next.slice(0, 10);
       setEpisodes(kept);
       store.set("replay:episodes", kept);
-      await startPlayback(ep, blob);
-      if (audioWarn) setNotice({ kind: "warn", text: audioWarn });
-      else if (blob && !hasAudio) setNotice({ kind: "warn", text: "Couldn't save this episode's audio in your browser, so it will only play now." });
+      await startPlayback(ep, null);
+
+      if (settings.key) {
+        setStage(3);
+        await makeAudio(ep, kept);
+      } else {
+        setShowScript(true);
+        setNotice({ kind: "warn", text: "Script ready. Add your ElevenLabs key in Settings to turn it into audio." });
+      }
     } catch (e) {
       const blocked = /Failed to fetch|NetworkError|Load failed/i.test(e.message);
       setNotice({ kind: "error", text: blocked ? "A network request was blocked. Check your connection and any ad or privacy blocker, then try again." : e.message });
     }
     setStage(0);
+  }
+
+  /* ----- audio: turn a saved script into speech (ElevenLabs) ----- */
+  async function makeAudio(ep, list = episodes, force = false) {
+    if (!settings.key) { setNotice({ kind: "warn", text: "Add your ElevenLabs key in Settings to make audio." }); return; }
+    const cost = estCredits(ep);
+    const blocked = !force && creditBlock(cost);
+    if (blocked) {
+      setShowScript(true);
+      setNotice({ kind: "warn", text: `${blocked} No credits were used. The script is saved, so you can read it, use the browser voice, or press Make audio to spend the credits anyway.` });
+      return;
+    }
+    setNotice(null); setAudioBusy(true);
+    try {
+      const blob = await synthesize(ep.script, settings.key, settings.voiceId);
+      const duration = await new Promise((res) => {
+        const u = URL.createObjectURL(blob); const a = new Audio(u);
+        a.onloadedmetadata = () => { URL.revokeObjectURL(u); res(a.duration || ep.duration); };
+        a.onerror = () => { URL.revokeObjectURL(u); res(ep.duration); };
+      });
+      recordCredits(cost);
+      const hasAudio = await audioDB.put(ep.id, blob);
+      const updated = { ...ep, duration: Math.round(duration), hasAudio };
+      const next = list.map((e) => (e.id === ep.id ? updated : e));
+      setEpisodes(next);
+      store.set("replay:episodes", next);
+      await startPlayback(updated, blob);
+      if (!hasAudio) setNotice({ kind: "warn", text: "Couldn't save this episode's audio in your browser, so it will only play now." });
+    } catch (e) {
+      const netFail = /Failed to fetch|NetworkError|Load failed/i.test(e.message);
+      setNotice({ kind: "error", text: `${netFail ? "The request to ElevenLabs was blocked. Check your connection and any ad blocker" : e.message}. Your script is still saved, so you can press Make audio again.` });
+    }
+    setAudioBusy(false);
   }
 
   /* ----- playback ----- */
@@ -779,7 +823,13 @@ export default function App() {
   };
 
   /* ----- settings ----- */
-  const saveSettings = () => { setSettings(draft); store.set("replay:settings", draft); setShowSettings(false); };
+  const saveSettings = () => {
+    const { usedNow, ...clean } = draft;
+    setSettings(clean); store.set("replay:settings", clean);
+    const c = { cycleStart: cycleStartFor(clean.resetDay), used: Math.max(0, Number(usedNow) || 0) };
+    setCredits(c); store.set("replay:credits", c);
+    setShowSettings(false);
+  };
 
   /* ----- add-team modal data ----- */
   const [q, setQ] = useState(""); const [qSport, setQSport] = useState("all");
@@ -790,7 +840,7 @@ export default function App() {
 
   const peaks = playback && (playback.peaks || (playback.url ? pseudoPeaks(playback.ep.id) : null));
   const progress = dur ? time / dur : 0;
-  const stepLabels = ["Fetching scores…", "Generating script…", "Creating audio…"];
+  const stepLabels = settings.key ? ["Fetching scores…", "Generating script…", "Creating audio…"] : ["Fetching scores…", "Generating script…"];
   const tabs = [["all", "All"], ["nfl", "NFL"], ["nba", "NBA"], ["mlb", "MLB"], ["nhl", "NHL"], ["mine", "★ My Teams"]];
   const heading = tab === "all" ? "All sports" : tab === "mine" ? "My teams" : `${SPORTS[tab].label} scoreboard`;
   const span = tab === "mine" || tab === "nfl" ? 7 : 1;
@@ -827,9 +877,9 @@ export default function App() {
             <button key={k} className={`rp-h rp-tab ${tab === k ? "is-on" : ""}`} onClick={() => setTab(k)} aria-current={tab === k}>{label}</button>
           ))}
         </nav>
-        <button className="rp-voice-pill" onClick={() => { setDraft(settings); setShowSettings(true); }}>
-          <span className={`rp-dot ${settings.claudeKey ? "is-ok" : ""}`} />
-          {settings.claudeKey && settings.key ? "Voice ready" : settings.claudeKey ? "Script only" : "Add API keys"}
+        <button className="rp-voice-pill" onClick={() => { setDraft({ ...settings, usedNow: usedThisCycle }); setShowSettings(true); }}>
+          <span className="rp-dot is-ok" />
+          {settings.key ? "Voice ready" : "Script only"}
           <Settings size={16} />
         </button>
       </header>
@@ -956,11 +1006,11 @@ export default function App() {
             <div className="rp-bar-row">
               <div>
                 <b className="rp-h" style={{ fontSize: 20 }}>{barText}</b>
-                <p className="rp-small">{gate || "Ready when you are. Takes about 30 seconds."}</p>
+                <p className="rp-small">{gate || (settings.key ? `Ready when you are. Takes about a minute.${budget ? ` About ${fmtNum(remaining)} ElevenLabs credits left this month.` : ""}` : "Ready when you are. Takes about 30 seconds.")}</p>
               </div>
               <div className="rp-bar-btns">
               {mode === "league" && <button className="rp-ghost rp-ghost-lg" disabled={stage > 0} onClick={() => chooseMode("myteams")}>My teams only</button>}
-              <button className={`rp-primary ${stage > 0 ? "is-busy" : ""}`} disabled={!!gate || stage > 0} onClick={generate}>
+              <button className={`rp-primary ${stage > 0 ? "is-busy" : ""}`} disabled={!!gate || stage > 0 || audioBusy} onClick={generate}>
                 {stage > 0 ? <><Loader2 size={18} className="rp-spin" />{stepLabels[stage - 1]}</> : <><Mic size={18} />Generate episode</>}
               </button>
               </div>
@@ -993,16 +1043,28 @@ export default function App() {
                       <button className="rp-play" onClick={toggle} aria-label={playing ? "Pause" : "Play"}>{playing ? <Pause size={24} fill="#fff" /> : <Play size={24} fill="#fff" />}</button>
                       <button className="rp-icon rp-boxed" onClick={() => skip(15)} aria-label="Forward 15 seconds"><RotateCw size={18} /></button>
                       <button className="rp-ghost" onClick={cycleRate} aria-label="Playback speed">{rate}x</button>
+                      <a className="rp-ghost rp-dl" href={playback.url} download={fileNameFor(playback.ep)} aria-label="Download this episode as an MP3" title="Download MP3"><Download size={16} /></a>
                     </div>
                   </>
                 ) : (
                   <div className="rp-noaudio">
-                    <p className="rp-small">{playback.ep.hasAudio ? "Couldn't load the saved audio for this episode." : "This episode has a script but no audio yet."}</p>
+                    {playback.ep.hasAudio ? (
+                      <p className="rp-small">Couldn't load the saved audio for this episode. You can make it again.</p>
+                    ) : (
+                      <div className="rp-review">
+                        <b className="rp-h">No audio yet</b>
+                        <p className="rp-small">{playback.ep.script.split(/\s+/).length} words, about {fmtTime(playback.ep.duration)} of audio. Making audio uses up to {fmtNum(estCredits(playback.ep))} credits{budget ? `, and about ${fmtNum(remaining)} are left this month` : ""}.</p>
+                      </div>
+                    )}
+                    <button className="rp-primary-sm rp-audio-btn" disabled={!settings.key || audioBusy || stage > 0} onClick={() => makeAudio(playback.ep, episodes, true)}>
+                      {audioBusy ? <><Loader2 size={16} className="rp-spin" />Creating audio…</> : <><Mic size={16} />Make audio</>}
+                    </button>
+                    {!settings.key && <p className="rp-small">Add your ElevenLabs key in Settings to make audio.</p>}
                     <button className="rp-ghost" onClick={browserVoice}><Volume2 size={16} />{speaking ? "Stop" : "Read aloud with browser voice"}</button>
                   </div>
                 )}
                 <button className="rp-link" onClick={() => setShowScript((s) => !s)}><FileText size={14} />{showScript ? "Hide script" : "Read the script"}</button>
-                {showScript && <div className="rp-script">{playback.ep.script}</div>}
+                {showScript && <><div className="rp-script">{playback.ep.script}</div><p className="rp-small rp-source">{sourceLine(playback.ep)}</p></>}
               </>
             )}
           </section>
@@ -1032,10 +1094,6 @@ export default function App() {
       {/* ===== Settings ===== */}
       {showSettings && (
         <Modal title="Settings" onClose={() => setShowSettings(false)}>
-          <label className="rp-field">Anthropic API key (writes the script)
-            <input type="password" value={draft.claudeKey} onChange={(e) => setDraft({ ...draft, claudeKey: e.target.value.trim() })} placeholder="sk-ant-..." autoComplete="off" />
-            <span className="rp-small">Saved only in this browser and sent only to Anthropic.</span>
-          </label>
           <label className="rp-field">ElevenLabs API key (turns the script into audio)
             <input type="password" value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value.trim() })} placeholder="Paste your key" autoComplete="off" />
             <span className="rp-small">Saved only in this browser and sent only to ElevenLabs. Optional: without it you still get a script.</span>
@@ -1049,6 +1107,25 @@ export default function App() {
           <label className="rp-field">Voice ID
             <input value={draft.voiceId} onChange={(e) => setDraft({ ...draft, voiceId: e.target.value.trim() })} />
           </label>
+          <fieldset className="rp-credits">
+            <legend className="rp-h">ElevenLabs credit limit</legend>
+            <p className="rp-small">Before making audio, Replay checks these limits. If an episode won't fit, you still get the script and no credits are spent. Set any box to 0 to turn that limit off.</p>
+            <div className="rp-credit-grid">
+              <label className="rp-field">Credits per month
+                <input type="number" min="0" step="1000" value={draft.creditBudget} onChange={(e) => setDraft({ ...draft, creditBudget: e.target.value })} />
+              </label>
+              <label className="rp-field">Most credits per episode
+                <input type="number" min="0" step="500" value={draft.episodeCap} onChange={(e) => setDraft({ ...draft, episodeCap: e.target.value })} />
+              </label>
+              <label className="rp-field">Credits reset on day
+                <input type="number" min="1" max="28" value={draft.resetDay} onChange={(e) => setDraft({ ...draft, resetDay: e.target.value })} />
+              </label>
+              <label className="rp-field">Used so far this month
+                <input type="number" min="0" value={draft.usedNow} onChange={(e) => setDraft({ ...draft, usedNow: e.target.value })} />
+              </label>
+            </div>
+            <p className="rp-small">Replay only counts audio made in this browser. To match your ElevenLabs account, copy the used number from your ElevenLabs usage page into the last box.</p>
+          </fieldset>
           <div className="rp-modal-foot">
             <button className="rp-ghost" onClick={() => setShowSettings(false)}>Cancel</button>
             <button className="rp-primary-sm" onClick={saveSettings}>Save settings</button>
@@ -1241,10 +1318,20 @@ const CSS = `
 .rp-wave span{flex:1;border-radius:2px;min-height:4px}
 .rp-times{display:flex;justify-content:space-between;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums;margin:2px 0 10px}
 .rp-ctrls{display:flex;align-items:center;justify-content:center;gap:14px;margin-bottom:12px}
+.rp-dl{color:var(--navy);text-decoration:none;padding:0 11px}
 .rp-play{width:60px;height:60px;border-radius:50%;background:var(--red)!important;display:grid;place-items:center}
 .rp-play:hover{background:var(--red-d)!important}
 .rp-noaudio{display:flex;flex-direction:column;gap:10px;align-items:flex-start;margin-bottom:10px}
+.rp-review{border-left:4px solid var(--red);padding:2px 0 2px 12px}
+.rp-review b{display:block;font-size:20px;line-height:1.1;margin-bottom:4px}
+.rp-audio-btn{display:inline-flex;align-items:center;gap:8px;font-size:15px}
+.rp-credits{border:1px solid var(--line);border-radius:12px;padding:12px 14px 4px;margin:0 0 14px}
+.rp-credits legend{font-size:19px;padding:0 6px}
+.rp-credits > .rp-small{margin-bottom:10px}
+.rp-credit-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.rp-credit-grid .rp-field{font-size:14px;margin-bottom:10px}
 .rp-script{margin-top:10px;max-height:260px;overflow:auto;white-space:pre-wrap;font-size:14px;line-height:1.55;padding:12px;background:#F6F7F9;border-radius:10px}
+.rp-source{margin-top:8px;font-size:12.5px}
 .rp-eps{display:flex;flex-direction:column;gap:2px}
 .rp-eps li{display:flex;align-items:center;border-radius:10px}
 .rp-eps li.is-on{background:#FFF5F6}
