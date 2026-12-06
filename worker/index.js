@@ -65,8 +65,11 @@ function hostNoteFor(mode, data) {
 function segmentNoteFor(mode, data) {
   if (mode !== "league") return "";
   const span = data && data.sport === "NFL" ? "Week" : "Night";
-  return `\n\nSegments: after recapping the games and before the closing take, run three short Replay segments in this order, each introduced by its name. First, 'Replay's Game of the ${span}': the closest or most dramatic finish, using the scores and storyline, and say in a sentence or two why it earns the spot. Second, 'Replay's Player of the ${span}': one player from topPerformers, with the stat that earned it. Third, 'Replay's Play of the ${span}': one play from scoringPlays, described as it happened; if no game has scoringPlays, skip this one. Choose only from the games in the data. Refer back briefly to games you already covered instead of retelling them. Keep each segment to two or three sentences. These are Replay's own picks, not official league awards, so never call them official.`;
+  return `\n\nSegments: after recapping the games and before the closing take, run three short Replay segments in this order, each introduced by its name. First, 'Replay's Game of the ${span}': the closest or most dramatic finish, using the scores and storyline, and say in a sentence or two why it earns the spot. Second, 'Replay's Player of the ${span}': one player from topPerformers, with the stat that earned it. Third, 'Replay's Play of the ${span}': one play from scoringPlays, described as it happened. Favor a play that decided a game, such as a go-ahead or game-winning score late in the game, made by the team that won. If no game has scoringPlays, skip this one. Choose only from the games in the data. Refer back briefly to games you already covered instead of retelling them. Keep each segment to two or three sentences. These are Replay's own picks, not official league awards, so never call them official.`;
 }
+
+// Accuracy checks for every episode, added after tester review of a Week 12 script (Dec 6).
+const ACCURACY_NOTE = "\n\nAccuracy checks: whenever you mention a score or a change in the score, make sure the numbers add up using scoringPlays and the final score. Only say a team tied it or took the lead if the data shows that score, and do not skip a score that was needed to get from one number to the next. Do not mention team or player history, streaks, all-time or season records, rankings, or comparisons such as 'one of the better defenses' unless they appear in the data, and that includes your reasons for Replay's picks. Always call a team by its nickname, such as the Giants or the Jets, never only by a city that two teams share, like New York or Los Angeles. Say player names without suffixes: Joe Milton, not Joe Milton the Third.";
 
 // Which sports are in this episode's data (works for all three episode types).
 function sportsIn(data) {
@@ -97,7 +100,7 @@ function buildPrompt({ mode, data, teamList, teamName }) {
   if (mode === "league") prompt = PROMPTS.league.replace("{game_data}", () => dataText);
   else if (mode === "myteams") prompt = PROMPTS.myteams.replace("{team_list}", () => teamList).replace("{game_data}", () => dataText);
   else prompt = PROMPTS.single.replace("{team_name}", () => teamName).replace("{game_data}", () => dataText);
-  return prompt + guardFor(mode) + sportNotesFor(data) + hostNoteFor(mode, data) + segmentNoteFor(mode, data);
+  return prompt + guardFor(mode) + sportNotesFor(data) + hostNoteFor(mode, data) + segmentNoteFor(mode, data) + ACCURACY_NOTE;
 }
 
 /* ---------- Admin ---------- */
