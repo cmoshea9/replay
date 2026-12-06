@@ -2,6 +2,7 @@
 // Jobs:
 //   /api/health  - says whether the secret keys are saved (never shows the keys)
 //   /api/script  - writes a podcast script with Claude, using the server's key
+//   /api/admin/status - status for the admin page (no keys shown)
 // The browser sends only the game data. The prompts live here, so the key
 // can only ever be used to write Replay scripts.
 
@@ -47,6 +48,18 @@ function buildPrompt({ mode, data, teamList, teamName }) {
   else if (mode === "myteams") prompt = PROMPTS.myteams.replace("{team_list}", () => teamList).replace("{game_data}", () => dataText);
   else prompt = PROMPTS.single.replace("{team_name}", () => teamName).replace("{game_data}", () => dataText);
   return prompt + guardFor(mode);
+}
+
+/* ---------- Admin ---------- */
+// Status for the admin page. Open to anyone: it only says whether keys are
+// saved (never the keys) and how many of today's scripts are used.
+async function adminStatus(env) {
+  return json({
+    anthropicKeySaved: Boolean(env.ANTHROPIC_API_KEY),
+    elevenLabsKeySaved: Boolean(env.ELEVENLABS_API_KEY),
+    scriptsToday: Number(await env.LIMITS.get(todayKey())) || 0,
+    dailyLimit: DAILY_SCRIPT_LIMIT,
+  });
 }
 
 async function writeScript(request, env) {
@@ -114,6 +127,7 @@ export default {
         });
       }
       if (url.pathname === "/api/script") return await writeScript(request, env);
+      if (url.pathname === "/api/admin/status") return await adminStatus(env);
       if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
     } catch (e) {
       console.log("Server error", e && e.stack);
