@@ -409,7 +409,7 @@ function TeamLogo({ src, abbr, size = 36 }) {
   if (!src || bad) {
     return <span className="rp-logo-fallback" style={{ width: size, height: size, fontSize: size * 0.34 }}>{abbr}</span>;
   }
-  return <img src={src} alt="" width={size} height={size} style={{ width: size, height: size, objectFit: "contain" }} onError={() => setBad(true)} />;
+  return <img className="rp-teamlogo" src={src} alt="" width={size} height={size} style={{ width: size, height: size, objectFit: "contain" }} onError={() => setBad(true)} />;
 }
 
 function StatusChip({ game }) {
@@ -495,7 +495,7 @@ function Waveform({ peaks, progress, onSeek }) {
       aria-valuenow={Math.round(progress * 100)} tabIndex={0}
       onKeyDown={(e) => { if (e.key === "ArrowRight") onSeek(Math.min(1, progress + 0.03)); if (e.key === "ArrowLeft") onSeek(Math.max(0, progress - 0.03)); }}>
       {peaks.map((p, i) => (
-        <span key={i} style={{ height: `${p * 100}%`, background: i / peaks.length < progress ? "#E8283C" : "#CBD2DD" }} />
+        <span key={i} style={{ height: `${p * 100}%`, background: i / peaks.length < progress ? "var(--red)" : "var(--wave)" }} />
       ))}
     </div>
   );
@@ -555,7 +555,11 @@ export default function App() {
   const [audioBusy, setAudioBusy] = useState(false);
   const [credits, setCredits] = useState({ cycleStart: 0, used: 0 });
 
-  const [showSettings, setShowSettings] = useState(false);
+  // Admin page (replaysports.dev/#admin): status and this browser's audio settings.
+  const [route, setRoute] = useState(() => (window.location.hash === "#admin" ? "admin" : "app"));
+  const [adminInfo, setAdminInfo] = useState(null); // status from the server
+  const [adminErr, setAdminErr] = useState("");
+  const [savedNote, setSavedNote] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [draft, setDraft] = useState(settings);
 
@@ -822,13 +826,42 @@ export default function App() {
     s.speak(u); setSpeaking(true);
   };
 
+  /* ----- admin page ----- */
+  useEffect(() => {
+    const onHash = () => setRoute(window.location.hash === "#admin" ? "admin" : "app");
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const leaveAdmin = () => {
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+    setRoute("app");
+  };
+  async function loadAdmin() {
+    setAdminErr(""); setAdminInfo(null); setSavedNote(false);
+    try {
+      const r = await fetch("/api/admin/status");
+      let d = null; try { d = await r.json(); } catch { /* not JSON */ }
+      if (!d) throw new Error(r.status === 404 ? "Server status only shows at replaysports.dev." : `Couldn't load the status (${r.status}).`);
+      if (!r.ok) throw new Error(d.error || `Couldn't load the status (${r.status}).`);
+      setAdminInfo(d);
+    } catch (e) {
+      setAdminErr(/Failed to fetch|NetworkError|Load failed/i.test(e.message) ? "Couldn't reach Replay's server. Check your connection and try again." : e.message);
+    }
+  }
+  // Each time the admin page opens (once saved settings have loaded): fresh status, and the form starts from the saved settings.
+  useEffect(() => {
+    if (route !== "admin" || !booted) return;
+    setDraft({ ...settings, usedNow: usedThisCycle });
+    loadAdmin();
+  }, [route, booted]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /* ----- settings ----- */
   const saveSettings = () => {
     const { usedNow, ...clean } = draft;
     setSettings(clean); store.set("replay:settings", clean);
     const c = { cycleStart: cycleStartFor(clean.resetDay), used: Math.max(0, Number(usedNow) || 0) };
     setCredits(c); store.set("replay:credits", c);
-    setShowSettings(false);
+    setSavedNote(true);
   };
 
   /* ----- add-team modal data ----- */
@@ -872,18 +905,76 @@ export default function App() {
           <img src={LOGO} alt="Replay" className="rp-logo" />
           <span className="rp-tagline">Your Instant Replay, Every Monday Morning</span>
         </div>
-        <nav className="rp-tabs" aria-label="Sport">
+        {route === "admin" ? <div className="rp-tabs" /> : <nav className="rp-tabs" aria-label="Sport">
           {tabs.map(([k, label]) => (
             <button key={k} className={`rp-h rp-tab ${tab === k ? "is-on" : ""}`} onClick={() => setTab(k)} aria-current={tab === k}>{label}</button>
           ))}
-        </nav>
-        <button className="rp-voice-pill" onClick={() => { setDraft({ ...settings, usedNow: usedThisCycle }); setShowSettings(true); }}>
-          <span className="rp-dot is-ok" />
-          {settings.key ? "Voice ready" : "Script only"}
-          <Settings size={16} />
-        </button>
+        </nav>}
+        {route === "admin"
+          ? <button className="rp-voice-pill" onClick={leaveAdmin}>Back to Replay</button>
+          : <a className="rp-voice-pill" href="#admin"><Settings size={16} />Admin</a>}
       </header>
 
+      {route === "admin" ? (
+        <main className="rp-admin">
+          <h1 className="rp-h rp-title">Admin</h1>
+          <>
+              <section className="rp-card">
+                <div className="rp-card-head">
+                  <h2 className="rp-h rp-card-title">Status</h2>
+                  <button className="rp-ghost" onClick={loadAdmin}>Refresh</button>
+                </div>
+                <dl className="rp-stats">
+                  <div><dt>Replay is making</dt><dd>{settings.key ? "Voice ready (audio from this browser's ElevenLabs key)" : "Script only (listen with the free browser voice)"}</dd></div>
+                  <div><dt>Anthropic key on server</dt><dd>{adminInfo ? (adminInfo.anthropicKeySaved ? "Saved" : "Missing") : "…"}</dd></div>
+                  <div><dt>ElevenLabs key on server</dt><dd>{adminInfo ? (adminInfo.elevenLabsKeySaved ? "Saved" : "Not added yet") : "…"}</dd></div>
+                  <div><dt>Scripts today</dt><dd>{adminInfo ? `${adminInfo.scriptsToday} of ${adminInfo.dailyLimit} used. Resets at midnight Eastern.` : "…"}</dd></div>
+                </dl>
+                {adminErr && <p className="rp-note is-error" role="alert" style={{ marginTop: 10 }}>{adminErr}</p>}
+              </section>
+              <section className="rp-card">
+                <h2 className="rp-h rp-card-title">Audio settings for this browser</h2>
+                <p className="rp-small" style={{ marginBottom: 14 }}>These are saved only in this browser. They move to the server when audio does.</p>
+              <label className="rp-field">ElevenLabs API key (turns the script into audio)
+                <input type="password" value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value.trim() })} placeholder="Paste your key" autoComplete="off" />
+                <span className="rp-small">Saved only in this browser and sent only to ElevenLabs. Optional: without it you still get a script.</span>
+              </label>
+              <label className="rp-field">Broadcaster voice
+                <select value={VOICES.some((v) => v.id === draft.voiceId) ? draft.voiceId : "custom"} onChange={(e) => e.target.value !== "custom" && setDraft({ ...draft, voiceId: e.target.value })}>
+                  {VOICES.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+                  <option value="custom">Custom voice ID…</option>
+                </select>
+              </label>
+              <label className="rp-field">Voice ID
+                <input value={draft.voiceId} onChange={(e) => setDraft({ ...draft, voiceId: e.target.value.trim() })} />
+              </label>
+              <fieldset className="rp-credits">
+                <legend className="rp-h">ElevenLabs credit limit</legend>
+                <p className="rp-small">Before making audio, Replay checks these limits. If an episode won't fit, you still get the script and no credits are spent. Set any box to 0 to turn that limit off.</p>
+                <div className="rp-credit-grid">
+                  <label className="rp-field">Credits per month
+                    <input type="number" min="0" step="1000" value={draft.creditBudget} onChange={(e) => setDraft({ ...draft, creditBudget: e.target.value })} />
+                  </label>
+                  <label className="rp-field">Most credits per episode
+                    <input type="number" min="0" step="500" value={draft.episodeCap} onChange={(e) => setDraft({ ...draft, episodeCap: e.target.value })} />
+                  </label>
+                  <label className="rp-field">Credits reset on day
+                    <input type="number" min="1" max="28" value={draft.resetDay} onChange={(e) => setDraft({ ...draft, resetDay: e.target.value })} />
+                  </label>
+                  <label className="rp-field">Used so far this month
+                    <input type="number" min="0" value={draft.usedNow} onChange={(e) => setDraft({ ...draft, usedNow: e.target.value })} />
+                  </label>
+                </div>
+                <p className="rp-small">Replay only counts audio made in this browser. To match your ElevenLabs account, copy the used number from your ElevenLabs usage page into the last box.</p>
+              </fieldset>
+                <div className="rp-modal-foot">
+                  {savedNote && <span className="rp-small" role="status" style={{ marginRight: "auto", alignSelf: "center" }}>Saved.</span>}
+                  <button className="rp-primary-sm" onClick={saveSettings}>Save settings</button>
+                </div>
+              </section>
+          </>
+        </main>
+      ) : (
       <main className="rp-shell">
         {/* ===== Sidebar ===== */}
         <aside className="rp-side">
@@ -1090,47 +1181,6 @@ export default function App() {
           </section>
         </aside>
       </main>
-
-      {/* ===== Settings ===== */}
-      {showSettings && (
-        <Modal title="Settings" onClose={() => setShowSettings(false)}>
-          <label className="rp-field">ElevenLabs API key (turns the script into audio)
-            <input type="password" value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value.trim() })} placeholder="Paste your key" autoComplete="off" />
-            <span className="rp-small">Saved only in this browser and sent only to ElevenLabs. Optional: without it you still get a script.</span>
-          </label>
-          <label className="rp-field">Broadcaster voice
-            <select value={VOICES.some((v) => v.id === draft.voiceId) ? draft.voiceId : "custom"} onChange={(e) => e.target.value !== "custom" && setDraft({ ...draft, voiceId: e.target.value })}>
-              {VOICES.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
-              <option value="custom">Custom voice ID…</option>
-            </select>
-          </label>
-          <label className="rp-field">Voice ID
-            <input value={draft.voiceId} onChange={(e) => setDraft({ ...draft, voiceId: e.target.value.trim() })} />
-          </label>
-          <fieldset className="rp-credits">
-            <legend className="rp-h">ElevenLabs credit limit</legend>
-            <p className="rp-small">Before making audio, Replay checks these limits. If an episode won't fit, you still get the script and no credits are spent. Set any box to 0 to turn that limit off.</p>
-            <div className="rp-credit-grid">
-              <label className="rp-field">Credits per month
-                <input type="number" min="0" step="1000" value={draft.creditBudget} onChange={(e) => setDraft({ ...draft, creditBudget: e.target.value })} />
-              </label>
-              <label className="rp-field">Most credits per episode
-                <input type="number" min="0" step="500" value={draft.episodeCap} onChange={(e) => setDraft({ ...draft, episodeCap: e.target.value })} />
-              </label>
-              <label className="rp-field">Credits reset on day
-                <input type="number" min="1" max="28" value={draft.resetDay} onChange={(e) => setDraft({ ...draft, resetDay: e.target.value })} />
-              </label>
-              <label className="rp-field">Used so far this month
-                <input type="number" min="0" value={draft.usedNow} onChange={(e) => setDraft({ ...draft, usedNow: e.target.value })} />
-              </label>
-            </div>
-            <p className="rp-small">Replay only counts audio made in this browser. To match your ElevenLabs account, copy the used number from your ElevenLabs usage page into the last box.</p>
-          </fieldset>
-          <div className="rp-modal-foot">
-            <button className="rp-ghost" onClick={() => setShowSettings(false)}>Cancel</button>
-            <button className="rp-primary-sm" onClick={saveSettings}>Save settings</button>
-          </div>
-        </Modal>
       )}
 
       {/* ===== Add team ===== */}
@@ -1162,11 +1212,35 @@ export default function App() {
    ========================================================================== */
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Barlow:wght@400;500;600&display=swap');
-.rp{--red:#E8283C;--red-d:#C81E31;--navy:#0A1628;--bg:#F0F2F5;--mute:#5B6678;--line:#E1E5EB;
-  min-height:100vh;background:var(--bg);color:var(--navy);font-family:'Barlow','Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:1.4}
+.rp{
+  /* Replay colors. Light values here; dark values in the @media block further down. */
+  color-scheme:light;
+  --bg:#F3F5F8;          /* page background */
+  --surface:#FFFFFF;     /* cards and panels */
+  --surface-2:#F6F7F9;   /* soft fills inside cards */
+  --fill:#EEF0F4;        /* hover fills, neutral chips */
+  --text:#0A1628;        /* main text (Deep Navy) */
+  --mute:#5B6678;        /* secondary text */
+  --dim:#8791A2;         /* faded text, e.g. the losing team */
+  --line:#E1E5EB;        /* borders */
+  --line-strong:#C3CAD6; /* input borders, checkboxes */
+  --red:#E8283C;         /* Replay Red: accents, links, selected items */
+  --red-btn:#E8283C;     /* red buttons */
+  --red-d:#C81E31;       /* red buttons on hover */
+  --red-soft:#FFF5F6;    /* selected card background */
+  --red-soft-2:#FFE9EC;  /* live chip, error note */
+  --err-text:#8E1020;
+  --warn-bg:#FFF6E0; --warn-text:#5C4300;
+  --ink:#0A1628;         /* solid navy blocks (icons, final chip) */
+  --on-ink:#FFFFFF;      /* text on navy or red blocks */
+  --ok:#1FA45B;          /* green: ready, done */
+  --wave:#CBD2DD;        /* unplayed part of the waveform */
+  --shadow:rgba(10,22,40,.14);
+  --scrim:rgba(10,22,40,.5);
+  min-height:100vh;background:var(--bg);color:var(--text);font-family:'Barlow','Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:1.4}
 .rp *{box-sizing:border-box}
 .rp :where(button){font:inherit;color:inherit;cursor:pointer;border:0;background:none;padding:0}
-.rp button:focus-visible,.rp input:focus-visible,.rp select:focus-visible,.rp [tabindex]:focus-visible{outline:3px solid #0A1628;outline-offset:2px}
+.rp button:focus-visible,.rp input:focus-visible,.rp select:focus-visible,.rp [tabindex]:focus-visible{outline:3px solid var(--text);outline-offset:2px}
 .rp button:disabled{cursor:not-allowed}
 .rp :where(h1,h2,h3,p,ul,ol){margin:0;padding:0}
 .rp :where(ul,ol){list-style:none}
@@ -1175,23 +1249,23 @@ const CSS = `
 .rp b{font-weight:700}
 
 /* header */
-.rp-head{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:28px;padding:8px 24px;background:#fff;border-bottom:1px solid var(--line)}
+.rp-head{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:28px;padding:8px 24px;background:var(--surface);border-bottom:1px solid var(--line)}
 .rp-brand{display:flex;align-items:center;gap:14px;min-width:0}
 .rp-logo{height:64px;width:auto;display:block}
 .rp-tagline{font-size:13px;color:var(--mute);max-width:150px;line-height:1.25}
 .rp-tabs{display:flex;gap:4px;flex:1;justify-content:center;flex-wrap:wrap}
 .rp-tab{font-size:21px;padding:10px 14px;color:var(--mute);border-bottom:3px solid transparent;font-weight:700}
-.rp-tab:hover{color:var(--navy)}
-.rp-tab.is-on{color:var(--navy);border-bottom-color:var(--red)}
+.rp-tab:hover{color:var(--text)}
+.rp-tab.is-on{color:var(--text);border-bottom-color:var(--red)}
 .rp-voice-pill{display:flex;align-items:center;gap:8px;padding:9px 14px;border:1px solid var(--line);border-radius:999px;font-weight:600;font-size:14px}
-.rp-voice-pill:hover{border-color:var(--navy)}
-.rp-dot{width:9px;height:9px;border-radius:50%;background:#C3CAD6}
-.rp-dot.is-ok{background:#1FA45B}
+.rp-voice-pill:hover{border-color:var(--text)}
+.rp-dot{width:9px;height:9px;border-radius:50%;background:var(--line-strong)}
+.rp-dot.is-ok{background:var(--ok)}
 
 /* layout */
 .rp-shell{display:grid;grid-template-columns:276px minmax(0,1fr) 350px;gap:20px;padding:20px 24px 28px;max-width:1640px;margin:0 auto;align-items:start}
 .rp-side,.rp-right{display:flex;flex-direction:column;gap:16px;position:sticky;top:96px;max-height:calc(100vh - 110px);overflow:auto}
-.rp-card{background:#fff;border-radius:14px;padding:18px;border:1px solid var(--line)}
+.rp-card{background:var(--surface);border-radius:14px;padding:18px;border:1px solid var(--line)}
 .rp-card-title{font-size:22px;margin-bottom:12px}
 .rp-card-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
 .rp-card-head .rp-card-title{margin:0}
@@ -1199,35 +1273,35 @@ const CSS = `
 /* modes */
 .rp-modes{display:flex;flex-direction:column;gap:8px}
 .rp-mode{display:flex;gap:12px;align-items:flex-start;text-align:left;padding:12px;border-radius:10px;border:1.5px solid var(--line);width:100%}
-.rp-mode:hover{border-color:#B8C0CC}
-.rp-mode.is-on{border-color:var(--red);background:#FFF5F6}
+.rp-mode:hover{border-color:var(--line-strong)}
+.rp-mode.is-on{border-color:var(--red);background:var(--red-soft)}
 .rp-mode b{display:block;font-size:19px;line-height:1.1}
-.rp-mode-icon{flex:none;width:34px;height:34px;border-radius:8px;background:var(--navy);color:#fff;display:grid;place-items:center}
+.rp-mode-icon{flex:none;width:34px;height:34px;border-radius:8px;background:var(--ink);color:var(--on-ink);display:grid;place-items:center}
 .rp-mode.is-on .rp-mode-icon{background:var(--red)}
 
 /* teams */
 .rp-add{display:flex;align-items:center;gap:4px;font-weight:600;font-size:14px;color:var(--red);padding:4px 8px;border-radius:6px}
-.rp-add:hover{background:#FFF0F2}
+.rp-add:hover{background:var(--red-soft)}
 .rp-teams{display:flex;flex-direction:column;gap:4px}
 .rp-team{display:flex;align-items:center;border-radius:10px;border:1.5px solid transparent}
-.rp-team.is-on{border-color:var(--red);background:#FFF5F6}
+.rp-team.is-on{border-color:var(--red);background:var(--red-soft)}
 .rp-team-main{flex:1;display:flex;align-items:center;gap:10px;padding:8px;text-align:left;min-width:0}
 .rp-team-main b{display:block;font-size:18px;line-height:1.1}
-.rp-team:hover:not(.is-on){background:#F6F7F9}
-.rp-logo-fallback{display:grid;place-items:center;border-radius:50%;background:var(--navy);color:#fff;font-family:'Barlow Condensed',sans-serif;font-weight:700;flex:none}
+.rp-team:hover:not(.is-on){background:var(--surface-2)}
+.rp-logo-fallback{display:grid;place-items:center;border-radius:50%;background:var(--ink);color:var(--on-ink);font-family:'Barlow Condensed',sans-serif;font-weight:700;flex:none}
 .rp-icon{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;color:var(--mute);flex:none}
-.rp-icon:hover{background:#EEF0F4;color:var(--navy)}
-.rp-boxed{border:1px solid var(--line);width:38px;height:38px;background:#fff}
+.rp-icon:hover{background:var(--fill);color:var(--text)}
+.rp-boxed{border:1px solid var(--line);width:38px;height:38px;background:var(--surface)}
 
 /* main */
 .rp-main{display:flex;flex-direction:column;gap:14px;min-width:0}
 .rp-main-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}
 .rp-title{font-size:44px;line-height:1;font-weight:800}
 .rp-dates{display:flex;align-items:center;gap:8px}
-.rp-date{height:38px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font:inherit;color:var(--navy)}
-.rp-ghost{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:#fff!important;font-weight:600;font-size:14px}
-.rp-ghost:hover{border-color:var(--navy)}
-.rp-callout{display:flex;align-items:center;gap:12px;background:#fff;border:1px solid var(--line);border-left:4px solid var(--red);border-radius:10px;padding:12px 16px}
+.rp-date{height:38px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font:inherit;color:var(--text)}
+.rp-ghost{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface)!important;font-weight:600;font-size:14px}
+.rp-ghost:hover{border-color:var(--text)}
+.rp-callout{display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--red);border-radius:10px;padding:12px 16px}
 .rp-selbar{display:flex;justify-content:space-between;align-items:center}
 .rp-link{display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:14px;color:var(--red);margin-left:14px;padding:4px 0}
 .rp-link:first-child{margin-left:0}
@@ -1236,77 +1310,77 @@ const CSS = `
 .rp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(285px,1fr));gap:14px}
 
 /* hero scoreboard (Concept B) */
-.rp-hero{background:#fff;border:1px solid var(--line);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:16px}
+.rp-hero{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:16px}
 .rp-hero-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
 .rp-hero-sub{margin-top:6px;font-size:14px}
 .rp-badges{display:flex;gap:6px;flex-wrap:wrap}
-.rp-badge{padding:4px 10px;border-radius:6px;font-size:12px;font-weight:700;color:#fff}
+.rp-badge{padding:4px 10px;border-radius:6px;font-size:12px;font-weight:700;color:#FFFFFF}
 .rp-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-.rp-seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;padding:3px;background:#F6F7F9}
+.rp-seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;padding:3px;background:var(--surface-2)}
 .rp-seg button{padding:6px 14px;border-radius:7px;font-weight:600;font-size:14px;color:var(--mute)}
-.rp-seg button.is-on{background:#fff;color:var(--navy);box-shadow:0 1px 2px rgba(10,22,40,.15)}
+.rp-seg button.is-on{background:var(--surface);color:var(--text);box-shadow:0 1px 2px rgba(10,22,40,.15)}
 .rp-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:10px}
-.rp-tile{display:flex;flex-direction:column;gap:10px;text-align:left;border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;background:#fff;min-height:112px}
-.rp-tile:hover{border-color:#B8C0CC;background:#FAFBFC}
-.rp-tile.is-on{border-color:var(--red);background:#FFF5F6}
+.rp-tile{display:flex;flex-direction:column;gap:10px;text-align:left;border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--surface);min-height:112px}
+.rp-tile:hover{border-color:var(--line-strong);background:var(--surface-2)}
+.rp-tile.is-on{border-color:var(--red);background:var(--red-soft)}
 .rp-tile-top{display:flex;justify-content:space-between;align-items:center;width:100%;font-size:12px;font-weight:600;color:var(--mute)}
 .rp-tile-top .is-live{color:var(--red-d)}
-.rp-tile-check{width:18px;height:18px;border-radius:5px;background:var(--red);color:#fff;display:grid;place-items:center}
+.rp-tile-check{width:18px;height:18px;border-radius:5px;background:var(--red-btn);color:var(--on-ink);display:grid;place-items:center}
 .rp-tile-match{display:flex;align-items:center;justify-content:space-between;width:100%;gap:6px}
 .rp-tile-team{display:flex;flex-direction:column;align-items:center;gap:3px;flex:1;min-width:0}
 .rp-tile-abbr{font-size:20px;line-height:1;display:inline-flex;align-items:center;gap:4px}
 .rp-tile-score{font-size:32px;line-height:1;font-weight:800}
-.rp-tile-team.is-dim .rp-tile-abbr,.rp-tile-team.is-dim .rp-tile-score{color:#8791A2}
+.rp-tile-team.is-dim .rp-tile-abbr,.rp-tile-team.is-dim .rp-tile-score{color:var(--dim)}
 .rp-tile-sep{color:var(--mute);font-size:13px;font-weight:600}
 .rp-bar-btns{display:flex;gap:10px;flex-wrap:wrap}
 .rp-ghost-lg{height:52px;padding:0 18px}
 
 /* game card */
-.rp-game{background:#fff;border-radius:14px;padding:14px 16px 12px;border:1.5px solid var(--line);display:flex;flex-direction:column;gap:6px}
-.rp-game.is-on{border-color:var(--navy);box-shadow:0 0 0 1px var(--navy)}
+.rp-game{background:var(--surface);border-radius:14px;padding:14px 16px 12px;border:1.5px solid var(--line);display:flex;flex-direction:column;gap:6px}
+.rp-game.is-on{border-color:var(--text);box-shadow:0 0 0 1px var(--text)}
 .rp-game-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:2px}
 .rp-chip{font-size:12.5px;font-weight:600;padding:3px 9px;border-radius:5px}
-.rp-chip-final{background:var(--navy);color:#fff}
-.rp-chip-live{background:#FFE9EC;color:var(--red-d);display:inline-flex;align-items:center;gap:6px}
+.rp-chip-final{background:var(--ink);color:var(--on-ink)}
+.rp-chip-live{background:var(--red-soft-2);color:var(--red-d);display:inline-flex;align-items:center;gap:6px}
 .rp-chip-live i{width:7px;height:7px;border-radius:50%;background:var(--red)}
-.rp-chip-sched{background:#EEF0F4;color:var(--mute)}
-.rp-check{width:24px;height:24px;border-radius:7px;border:2px solid #B8C0CC;display:grid;place-items:center;color:#fff;background:#fff}
-.rp-check.is-on{background:var(--red);border-color:var(--red)}
+.rp-chip-sched{background:var(--fill);color:var(--mute)}
+.rp-check{width:24px;height:24px;border-radius:7px;border:2px solid var(--line-strong);display:grid;place-items:center;color:var(--on-ink);background:var(--surface)}
+.rp-check.is-on{background:var(--red-btn);border-color:var(--red-btn)}
 .rp-row{display:flex;align-items:center;gap:12px;padding:3px 0}
 .rp-row-name{flex:1;min-width:0}
 .rp-row-title{display:flex;align-items:center;font-size:22px;line-height:1.05;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rp-row-title.is-dim,.rp-score.is-dim{color:#8791A2}
+.rp-row-title.is-dim,.rp-score.is-dim{color:var(--dim)}
 .rp-score{font-size:36px;font-weight:800;min-width:44px;text-align:right;line-height:1}
 .rp-game-note{border-top:1px solid var(--line);padding-top:8px;margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.rp-skel{min-height:140px;background:linear-gradient(90deg,#fff,#F4F6F9,#fff);background-size:200% 100%;animation:rp-sh 1.4s linear infinite}
+.rp-skel{min-height:140px;background:linear-gradient(90deg,var(--surface),var(--surface-2),var(--surface));background-size:200% 100%;animation:rp-sh 1.4s linear infinite}
 @keyframes rp-sh{to{background-position:-200% 0}}
-.rp-empty{background:#fff;border:1px dashed #C3CAD6;border-radius:14px;padding:36px 24px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px}
+.rp-empty{background:var(--surface);border:1px dashed var(--line-strong);border-radius:14px;padding:36px 24px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px}
 .rp-empty img{height:110px;margin-bottom:6px}
 .rp-empty h3{font-size:28px}
 .rp-empty p{max-width:430px;color:var(--mute)}
 
 /* generate bar */
-.rp-bar{position:sticky;bottom:16px;z-index:5;background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:0 8px 28px rgba(10,22,40,.14);display:flex;flex-direction:column;gap:12px;margin-top:6px}
+.rp-bar{position:sticky;bottom:16px;z-index:5;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:0 8px 28px var(--shadow);display:flex;flex-direction:column;gap:12px;margin-top:6px}
 .rp-bar-row{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
-.rp-primary{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:230px;height:52px;padding:0 24px;border-radius:12px;background:var(--red)!important;color:#fff;font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:22px}
+.rp-primary{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:230px;height:52px;padding:0 24px;border-radius:12px;background:var(--red-btn)!important;color:var(--on-ink);font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:22px}
 .rp-primary:hover:not(:disabled){background:var(--red-d)!important}
-.rp-primary:disabled{background:#D5DAE2!important;color:#7C8696}
-.rp-primary.is-busy:disabled{background:var(--navy)!important;color:#fff}
-.rp-primary-sm{height:40px;padding:0 18px;border-radius:9px;background:var(--red)!important;color:#fff;font-weight:600}
+.rp-primary:disabled{background:var(--fill)!important;color:var(--dim)}
+.rp-primary.is-busy:disabled{background:var(--ink)!important;color:var(--on-ink)}
+.rp-primary-sm{height:40px;padding:0 18px;border-radius:9px;background:var(--red-btn)!important;color:var(--on-ink);font-weight:600}
 .rp-primary-sm:hover:not(:disabled){background:var(--red-d)!important}
 .rp-primary-sm:disabled{opacity:.6}
 .rp-steps{display:flex;gap:18px;flex-wrap:wrap}
-.rp-steps li{display:flex;align-items:center;gap:8px;font-weight:600;color:#8791A2;font-size:14px}
-.rp-steps li.is-now{color:var(--navy)}
-.rp-steps li.is-done{color:#1FA45B}
-.rp-step-dot{width:20px;height:20px;border-radius:50%;border:2px solid #C3CAD6;display:grid;place-items:center}
+.rp-steps li{display:flex;align-items:center;gap:8px;font-weight:600;color:var(--dim);font-size:14px}
+.rp-steps li.is-now{color:var(--text)}
+.rp-steps li.is-done{color:var(--ok)}
+.rp-step-dot{width:20px;height:20px;border-radius:50%;border:2px solid var(--line-strong);display:grid;place-items:center}
 .is-now .rp-step-dot{border-color:var(--red);color:var(--red)}
-.is-done .rp-step-dot{background:#1FA45B;border-color:#1FA45B;color:#fff}
+.is-done .rp-step-dot{background:var(--ok);border-color:var(--ok);color:var(--on-ink)}
 .rp-spin{animation:rp-spin 1s linear infinite}
 @keyframes rp-spin{to{transform:rotate(360deg)}}
 .rp-note{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:9px;font-size:14px}
-.rp-note.is-warn{background:#FFF6E0;color:#5C4300}
-.rp-note.is-error{background:#FFE9EC;color:#8E1020}
+.rp-note.is-warn{background:var(--warn-bg);color:var(--warn-text)}
+.rp-note.is-error{background:var(--red-soft-2);color:var(--err-text)}
 
 /* player */
 .rp-idle{text-align:center;color:var(--mute);display:flex;flex-direction:column;align-items:center;gap:10px;padding:6px 0}
@@ -1318,8 +1392,8 @@ const CSS = `
 .rp-wave span{flex:1;border-radius:2px;min-height:4px}
 .rp-times{display:flex;justify-content:space-between;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums;margin:2px 0 10px}
 .rp-ctrls{display:flex;align-items:center;justify-content:center;gap:14px;margin-bottom:12px}
-.rp-dl{color:var(--navy);text-decoration:none;padding:0 11px}
-.rp-play{width:60px;height:60px;border-radius:50%;background:var(--red)!important;display:grid;place-items:center}
+.rp-dl{color:var(--text);text-decoration:none;padding:0 11px}
+.rp-play{width:60px;height:60px;border-radius:50%;background:var(--red-btn)!important;display:grid;place-items:center}
 .rp-play:hover{background:var(--red-d)!important}
 .rp-noaudio{display:flex;flex-direction:column;gap:10px;align-items:flex-start;margin-bottom:10px}
 .rp-review{border-left:4px solid var(--red);padding:2px 0 2px 12px}
@@ -1330,32 +1404,77 @@ const CSS = `
 .rp-credits > .rp-small{margin-bottom:10px}
 .rp-credit-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
 .rp-credit-grid .rp-field{font-size:14px;margin-bottom:10px}
-.rp-script{margin-top:10px;max-height:260px;overflow:auto;white-space:pre-wrap;font-size:14px;line-height:1.55;padding:12px;background:#F6F7F9;border-radius:10px}
+.rp-script{margin-top:10px;max-height:260px;overflow:auto;white-space:pre-wrap;font-size:14px;line-height:1.55;padding:12px;background:var(--surface-2);border-radius:10px}
 .rp-source{margin-top:8px;font-size:12.5px}
 .rp-eps{display:flex;flex-direction:column;gap:2px}
 .rp-eps li{display:flex;align-items:center;border-radius:10px}
-.rp-eps li.is-on{background:#FFF5F6}
+.rp-eps li.is-on{background:var(--red-soft)}
 .rp-ep-main{flex:1;display:flex;gap:12px;align-items:center;padding:8px;text-align:left;min-width:0}
 .rp-ep-main b{display:block;font-size:18px;line-height:1.1}
-.rp-ep-play{flex:none;width:32px;height:32px;border-radius:50%;background:var(--navy);display:grid;place-items:center}
-.rp-eps li:hover:not(.is-on){background:#F6F7F9}
+.rp-ep-play{flex:none;width:32px;height:32px;border-radius:50%;background:var(--ink);display:grid;place-items:center}
+.rp-eps li:hover:not(.is-on){background:var(--surface-2)}
+
+/* admin page */
+.rp-admin{max-width:760px;margin:0 auto;padding:24px;display:flex;flex-direction:column;gap:16px}
+.rp-stats{display:flex;flex-direction:column;margin:0}
+.rp-stats div{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid var(--line)}
+.rp-stats div:first-child{border-top:0}
+.rp-stats dt{color:var(--mute)}
+.rp-stats dd{margin:0;font-weight:600;text-align:right}
+a.rp-voice-pill{color:inherit;text-decoration:none}
 
 /* modals */
-.rp-scrim{position:fixed;inset:0;background:rgba(10,22,40,.5);display:grid;place-items:center;z-index:50;padding:16px}
-.rp-modal{background:#fff;border-radius:16px;padding:22px;width:440px;max-width:100%;max-height:90vh;overflow:auto}
+.rp-scrim{position:fixed;inset:0;background:var(--scrim);display:grid;place-items:center;z-index:50;padding:16px}
+.rp-modal{background:var(--surface);border-radius:16px;padding:22px;width:440px;max-width:100%;max-height:90vh;overflow:auto}
 .rp-modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
 .rp-modal-foot{display:flex;justify-content:flex-end;gap:10px;margin-top:8px}
 .rp-field{display:flex;flex-direction:column;gap:6px;font-weight:600;margin-bottom:14px}
-.rp-field input,.rp-field select,.rp-search input{height:42px;padding:0 12px;border:1px solid #C3CAD6;border-radius:9px;font:inherit;font-weight:400;background:#fff;color:var(--navy)}
-.rp-search{display:flex;align-items:center;gap:8px;border:1px solid #C3CAD6;border-radius:9px;padding-left:12px;margin-bottom:10px}
+.rp-field input,.rp-field select,.rp-search input{height:42px;padding:0 12px;border:1px solid var(--line-strong);border-radius:9px;font:inherit;font-weight:400;background:var(--surface);color:var(--text)}
+.rp-search{display:flex;align-items:center;gap:8px;border:1px solid var(--line-strong);border-radius:9px;padding-left:12px;margin-bottom:10px}
 .rp-search input{border:0;flex:1;outline-offset:0}
 .rp-pills{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
 .rp-pill{padding:6px 14px;border-radius:999px;border:1px solid var(--line);font-weight:600;font-size:14px}
-.rp-pill.is-on{background:var(--navy);color:#fff;border-color:var(--navy)}
+.rp-pill.is-on{background:var(--ink);color:var(--on-ink);border-color:var(--ink)}
 .rp-addlist{max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:10px}
 .rp-addlist button{display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;text-align:left}
 .rp-addlist button b{font-size:19px;flex:1}
-.rp-addlist button:hover{background:#F6F7F9}
+.rp-addlist button:hover{background:var(--surface-2)}
+
+/* dark mode: follows the visitor's device setting */
+@media (prefers-color-scheme:dark){
+  html,body{background:#0A1628}
+  .rp{
+    color-scheme:dark;
+    --bg:#0A1628;          /* Deep Navy */
+    --surface:#13223A;     /* lifted navy */
+    --surface-2:#1A2B46;
+    --fill:#22355A;
+    --text:#EEF2F8;
+    --mute:#93A1B8;
+    --dim:#6E7D96;
+    --line:#253857;
+    --line-strong:#3A5075;
+    --red:#FF4458;         /* brighter red, easier to read on navy */
+    --red-btn:#E8283C;
+    --red-d:#FF4458;
+    --red-soft:rgba(255,68,88,.12);
+    --red-soft-2:rgba(255,68,88,.2);
+    --err-text:#FF9AA5;
+    --warn-bg:rgba(255,196,64,.14); --warn-text:#FFD27A;
+    --ink:#2A3F62;
+    --on-ink:#FFFFFF;
+    --ok:#34C27A;
+    --wave:#3A5075;
+    --shadow:rgba(0,0,0,.45);
+    --scrim:rgba(2,6,14,.72);
+  }
+  /* the logo's referee is dark, so the logo sits on a small white badge */
+  .rp-logo,.rp-idle img,.rp-empty img{background:#FFFFFF;border-radius:12px;padding:4px 8px}
+  /* a faint outline so dark team logos (e.g. Raiders, Nets) stay visible */
+  .rp-teamlogo{filter:drop-shadow(0 0 1px rgba(255,255,255,.55))}
+  /* sport badges get a thin edge so navy badges stand out from the card */
+  .rp-badge{box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}
+}
 
 /* responsive */
 @media (max-width:1240px){
