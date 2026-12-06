@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   Settings, Plus, X, Play, Pause, RotateCcw, RotateCw, Trash2, ChevronLeft, ChevronRight,
-  Star, FileText, Check, Loader2, Users, Trophy, Search, Mic, Volume2, Download,
+  Star, FileText, Check, Loader2, Users, Trophy, Search, Mic, Volume2, Download, ChevronUp, ChevronDown,
 } from "lucide-react";
 
 /* ==========================================================================
@@ -43,6 +43,8 @@ const MODES = [
   { id: "myteams", title: "My Teams podcast", blurb: "Only your favorite teams, across sports.", icon: Star },
   { id: "single", title: "Single team review", blurb: "One team, one game, more detail.", icon: Users },
 ];
+
+const MODE_SHORT = { league: "League recap", myteams: "My teams", single: "One team" };
 
 /* ---------- Claude prompts ----------
    The three locked prompts and the output rules now live on Replay's server,
@@ -484,6 +486,22 @@ function GameTile({ game, selected, onToggle, favKeys }) {
   );
 }
 
+// Thin red progress line along the top of the now-playing bar. Click or use arrow keys to jump.
+function ProgressLine({ progress, onSeek, label }) {
+  const ref = useRef(null);
+  const seek = (e) => {
+    const r = ref.current.getBoundingClientRect();
+    onSeek(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)));
+  };
+  return (
+    <div className="rp-np-line" ref={ref} onClick={seek} role="slider" aria-label={label} aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={Math.round(progress * 100)} tabIndex={0}
+      onKeyDown={(e) => { if (e.key === "ArrowRight") onSeek(Math.min(1, progress + 0.03)); if (e.key === "ArrowLeft") onSeek(Math.max(0, progress - 0.03)); }}>
+      <span style={{ width: `${progress * 100}%` }} />
+    </div>
+  );
+}
+
 function Waveform({ peaks, progress, onSeek }) {
   const ref = useRef(null);
   const seek = (e) => {
@@ -738,7 +756,7 @@ export default function App() {
         await makeAudio(ep, kept);
       } else {
         setShowScript(true);
-        setNotice({ kind: "warn", text: "Script ready. Add your ElevenLabs key in Settings to turn it into audio." });
+        setNotice(null); // the details panel opens with the script and a read-aloud button
       }
     } catch (e) {
       const blocked = /Failed to fetch|NetworkError|Load failed/i.test(e.message);
@@ -749,7 +767,7 @@ export default function App() {
 
   /* ----- audio: turn a saved script into speech (ElevenLabs) ----- */
   async function makeAudio(ep, list = episodes, force = false) {
-    if (!settings.key) { setNotice({ kind: "warn", text: "Add your ElevenLabs key in Settings to make audio." }); return; }
+    if (!settings.key) { setNotice({ kind: "warn", text: "Audio isn't switched on yet. Press the speaker button in the bar below to hear the script read aloud." }); return; }
     const cost = estCredits(ep);
     const blocked = !force && creditBlock(cost);
     if (blocked) {
@@ -825,6 +843,14 @@ export default function App() {
     u.onend = () => setSpeaking(false);
     s.speak(u); setSpeaking(true);
   };
+
+  // Escape closes the episode details panel.
+  useEffect(() => {
+    if (!showScript) return;
+    const h = (e) => e.key === "Escape" && !document.querySelector(".rp-modal") && setShowScript(false);
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [showScript]);
 
   /* ----- admin page ----- */
   useEffect(() => {
@@ -976,45 +1002,42 @@ export default function App() {
         </main>
       ) : (
       <main className="rp-shell">
-        {/* ===== Sidebar ===== */}
-        <aside className="rp-side">
-          <section className="rp-card">
-            <h2 className="rp-h rp-card-title">Podcast mode</h2>
-            <div role="radiogroup" className="rp-modes">
+        {/* ===== Make an episode ===== */}
+        <section className="rp-main" aria-label="Make an episode">
+          <div className="rp-hero">
+            <div role="radiogroup" aria-label="Episode type" className="rp-modeswitch">
               {MODES.map((m) => {
                 const Icon = m.icon;
                 return (
-                  <button key={m.id} role="radio" aria-checked={mode === m.id} className={`rp-mode ${mode === m.id ? "is-on" : ""}`} onClick={() => chooseMode(m.id)}>
-                    <span className="rp-mode-icon"><Icon size={18} /></span>
-                    <span><b className="rp-h">{m.title}</b><span className="rp-small">{m.blurb}</span></span>
+                  <button key={m.id} role="radio" aria-checked={mode === m.id} className={mode === m.id ? "is-on" : ""} onClick={() => chooseMode(m.id)}>
+                    <Icon size={17} /><span>{MODE_SHORT[m.id]}</span>
                   </button>
                 );
               })}
             </div>
-          </section>
+            <p className="rp-small rp-mode-blurb">{(MODES.find((m) => m.id === mode) || MODES[0]).blurb}</p>
 
-          <section className="rp-card">
-            <div className="rp-card-head">
-              <h2 className="rp-h rp-card-title">My teams</h2>
-              <button className="rp-add" onClick={() => { setQ(""); setQSport("all"); setShowAdd(true); }}><Plus size={15} />Add team</button>
-            </div>
-            {favTeams.length === 0 && <p className="rp-small">No favorites yet. Add a team to build your own podcast.</p>}
-            <ul className="rp-teams">
-              {favTeams.map((t) => (
-                <li key={t.key} className={`rp-team ${mode === "single" && focus && focus.key === t.key ? "is-on" : ""}`}>
-                  <button className="rp-team-main" onClick={() => chooseTeam(t)} title="Review this team">
-                    <TeamLogo src={t.logo} abbr={t.abbr} size={34} />
-                    <span><b className="rp-h">{t.name}</b><span className="rp-small">{SPORTS[t.sport].label}</span></span>
-                  </button>
-                  <button className="rp-icon" onClick={() => removeTeam(t)} aria-label={`Remove ${t.name}`}><X size={15} /></button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        </aside>
+            {mode !== "league" && (
+              <div className="rp-teamrow">
+                <div className="rp-teamrow-head">
+                  <b className="rp-h">{mode === "single" ? "Pick a team" : "Your teams"}</b>
+                  <button className="rp-add" onClick={() => { setQ(""); setQSport("all"); setShowAdd(true); }}><Plus size={15} />Add team</button>
+                </div>
+                {favTeams.length === 0 ? <p className="rp-small">No favorites yet. Add a team to build your own podcast.</p> : (
+                  <ul className="rp-chips">
+                    {favTeams.map((t) => (
+                      <li key={t.key} className={`rp-teamchip ${mode === "single" && focus && focus.key === t.key ? "is-on" : ""}`}>
+                        <button className="rp-teamchip-main" onClick={() => chooseTeam(t)} title={`Review the ${t.name}`}>
+                          <TeamLogo src={t.logo} abbr={t.abbr} size={24} /><span className="rp-h">{t.name}</span>
+                        </button>
+                        <button className="rp-icon rp-teamchip-x" onClick={() => removeTeam(t)} aria-label={`Remove ${t.name}`}><X size={14} /></button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
 
-        {/* ===== Scoreboard ===== */}
-        <section className="rp-main">
           {mode === "single" && focus && (
             <div className="rp-callout">
               <TeamLogo src={focus.logo} abbr={focus.abbr} size={34} />
@@ -1022,7 +1045,6 @@ export default function App() {
             </div>
           )}
 
-          <div className="rp-hero">
             <div className="rp-hero-top">
               <div>
                 <h1 className="rp-h rp-title">{heroTitle}</h1>
@@ -1109,59 +1131,10 @@ export default function App() {
           </div>
         </section>
 
-        {/* ===== Player ===== */}
+        {/* ===== Your episodes ===== */}
         <aside className="rp-right">
-          <section className="rp-card rp-player">
-            <h2 className="rp-h rp-card-title">Now playing</h2>
-            {!playback ? (
-              <div className="rp-idle">
-                <img src={LOGO} alt="" />
-                <p>Pick a mode, choose your games and hit Generate. Your episode plays here.</p>
-              </div>
-            ) : (
-              <>
-                <div className="rp-np-head">
-                  <div className="rp-np-logos">{playback.ep.logos.slice(0, 4).map((l, i) => <TeamLogo key={i} src={l} abbr="" size={30} />)}</div>
-                  <h3 className="rp-h rp-np-title">{playback.ep.title}</h3>
-                  <p className="rp-small">{playback.ep.subtitle}</p>
-                </div>
-                {playback.url ? (
-                  <>
-                    <Waveform peaks={peaks} progress={progress} onSeek={seekTo} />
-                    <div className="rp-times"><span>{fmtTime(time)}</span><span>{fmtTime(dur)}</span></div>
-                    <div className="rp-ctrls">
-                      <button className="rp-icon rp-boxed" onClick={() => skip(-15)} aria-label="Back 15 seconds"><RotateCcw size={18} /></button>
-                      <button className="rp-play" onClick={toggle} aria-label={playing ? "Pause" : "Play"}>{playing ? <Pause size={24} fill="#fff" /> : <Play size={24} fill="#fff" />}</button>
-                      <button className="rp-icon rp-boxed" onClick={() => skip(15)} aria-label="Forward 15 seconds"><RotateCw size={18} /></button>
-                      <button className="rp-ghost" onClick={cycleRate} aria-label="Playback speed">{rate}x</button>
-                      <a className="rp-ghost rp-dl" href={playback.url} download={fileNameFor(playback.ep)} aria-label="Download this episode as an MP3" title="Download MP3"><Download size={16} /></a>
-                    </div>
-                  </>
-                ) : (
-                  <div className="rp-noaudio">
-                    {playback.ep.hasAudio ? (
-                      <p className="rp-small">Couldn't load the saved audio for this episode. You can make it again.</p>
-                    ) : (
-                      <div className="rp-review">
-                        <b className="rp-h">No audio yet</b>
-                        <p className="rp-small">{playback.ep.script.split(/\s+/).length} words, about {fmtTime(playback.ep.duration)} of audio. Making audio uses up to {fmtNum(estCredits(playback.ep))} credits{budget ? `, and about ${fmtNum(remaining)} are left this month` : ""}.</p>
-                      </div>
-                    )}
-                    <button className="rp-primary-sm rp-audio-btn" disabled={!settings.key || audioBusy || stage > 0} onClick={() => makeAudio(playback.ep, episodes, true)}>
-                      {audioBusy ? <><Loader2 size={16} className="rp-spin" />Creating audio…</> : <><Mic size={16} />Make audio</>}
-                    </button>
-                    {!settings.key && <p className="rp-small">Add your ElevenLabs key in Settings to make audio.</p>}
-                    <button className="rp-ghost" onClick={browserVoice}><Volume2 size={16} />{speaking ? "Stop" : "Read aloud with browser voice"}</button>
-                  </div>
-                )}
-                <button className="rp-link" onClick={() => setShowScript((s) => !s)}><FileText size={14} />{showScript ? "Hide script" : "Read the script"}</button>
-                {showScript && <><div className="rp-script">{playback.ep.script}</div><p className="rp-small rp-source">{sourceLine(playback.ep)}</p></>}
-              </>
-            )}
-          </section>
-
           <section className="rp-card">
-            <h2 className="rp-h rp-card-title">Recent episodes</h2>
+            <h2 className="rp-h rp-card-title">Your episodes</h2>
             {episodes.length === 0 ? <p className="rp-small">Episodes you generate are saved here so you can replay them.</p> : (
               <ul className="rp-eps">
                 {episodes.map((ep) => (
@@ -1182,6 +1155,90 @@ export default function App() {
         </aside>
       </main>
       )}
+
+      {/* ===== Episode details (opens from the now-playing bar) ===== */}
+      {playback && showScript && (
+        <section className="rp-sheet" aria-label="Episode details">
+          <div className="rp-sheet-head">
+            <div>
+              <div className="rp-np-logos">{playback.ep.logos.slice(0, 4).map((l, i) => <TeamLogo key={i} src={l} abbr="" size={28} />)}</div>
+              <h2 className="rp-h rp-np-title">{playback.ep.title}</h2>
+              <p className="rp-small">{playback.ep.subtitle}</p>
+            </div>
+            <button className="rp-icon" onClick={() => setShowScript(false)} aria-label="Close episode details"><ChevronDown size={20} /></button>
+          </div>
+          {playback.url ? (
+            <>
+              <Waveform peaks={peaks} progress={progress} onSeek={seekTo} />
+              <div className="rp-times"><span>{fmtTime(time)}</span><span>{fmtTime(dur)}</span></div>
+            </>
+          ) : (
+            <div className="rp-noaudio">
+              {playback.ep.hasAudio ? (
+                <p className="rp-small">Couldn't load the saved audio for this episode.{settings.key ? " You can make it again." : ""}</p>
+              ) : settings.key ? (
+                <div className="rp-review">
+                  <b className="rp-h">No audio yet</b>
+                  <p className="rp-small">{playback.ep.script.split(/\s+/).length} words, about {fmtTime(playback.ep.duration)} of audio. Making audio uses up to {fmtNum(estCredits(playback.ep))} credits{budget ? `, and about ${fmtNum(remaining)} are left this month` : ""}.</p>
+                </div>
+              ) : (
+                <p className="rp-small">About {fmtTime(playback.ep.duration)} of listening. Hear it in your browser's built-in voice, or read the script below.</p>
+              )}
+              <div className="rp-bar-btns">
+                <button className="rp-ghost" onClick={browserVoice}><Volume2 size={16} />{speaking ? "Stop" : "Read aloud with browser voice"}</button>
+                {settings.key && (
+                  <button className="rp-primary-sm rp-audio-btn" disabled={audioBusy || stage > 0} onClick={() => makeAudio(playback.ep, episodes, true)}>
+                    {audioBusy ? <><Loader2 size={16} className="rp-spin" />Creating audio…</> : <><Mic size={16} />Make audio</>}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          <h3 className="rp-h rp-sheet-sub">Script</h3>
+          <div className="rp-script">{playback.ep.script}</div>
+          <p className="rp-small rp-source">{sourceLine(playback.ep)}</p>
+        </section>
+      )}
+
+      {/* ===== Now-playing bar (stays at the bottom of the screen) ===== */}
+      <div className={`rp-np ${playback ? "" : "is-idle"}`} role="region" aria-label="Now playing">
+        {playback && playback.url && <ProgressLine progress={progress} onSeek={seekTo} label="Seek" />}
+        <div className="rp-np-inner">
+          {!playback ? (
+            <p className="rp-np-idle">Nothing playing yet. Choose your games and press Generate.</p>
+          ) : (
+            <>
+              <button className="rp-np-info" onClick={() => setShowScript((v) => !v)} aria-expanded={showScript} title={showScript ? "Hide details" : "Show script and details"}>
+                <span className="rp-np-logos">{playback.ep.logos.slice(0, 2).map((l, i) => <TeamLogo key={i} src={l} abbr="" size={30} />)}</span>
+                <span className="rp-np-text">
+                  <b className="rp-h">{playback.ep.title}</b>
+                  <span>{playback.url ? `${fmtTime(time)} / ${fmtTime(dur)}` : speaking ? "Reading aloud…" : "Script only"}</span>
+                </span>
+              </button>
+              <div className="rp-np-ctrls">
+                {playback.url ? (
+                  <>
+                    <button className="rp-np-btn rp-np-wide" onClick={() => skip(-15)} aria-label="Back 15 seconds"><RotateCcw size={18} /></button>
+                    <button className="rp-np-play" onClick={toggle} aria-label={playing ? "Pause" : "Play"}>{playing ? <Pause size={22} fill="#fff" /> : <Play size={22} fill="#fff" />}</button>
+                    <button className="rp-np-btn rp-np-wide" onClick={() => skip(15)} aria-label="Forward 15 seconds"><RotateCw size={18} /></button>
+                  </>
+                ) : (
+                  <button className="rp-np-play" onClick={browserVoice} aria-label={speaking ? "Stop reading" : "Read aloud with browser voice"} title={speaking ? "Stop" : "Read aloud with browser voice"}>
+                    {speaking ? <Pause size={22} fill="#fff" /> : <Volume2 size={22} />}
+                  </button>
+                )}
+              </div>
+              <div className="rp-np-extra">
+                {playback.url && <button className="rp-np-btn" onClick={cycleRate} aria-label="Playback speed">{rate}x</button>}
+                {playback.url && <a className="rp-np-btn" href={playback.url} download={fileNameFor(playback.ep)} aria-label="Download this episode as an MP3" title="Download MP3"><Download size={17} /></a>}
+                <button className="rp-np-btn" onClick={() => setShowScript((v) => !v)} aria-label={showScript ? "Hide script and details" : "Show script and details"} aria-expanded={showScript}>
+                  {showScript ? <ChevronDown size={20} /> : <ChevronUp size={20} />}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
 
       {/* ===== Add team ===== */}
       {showAdd && (
@@ -1237,6 +1294,12 @@ const CSS = `
   --wave:#CBD2DD;        /* unplayed part of the waveform */
   --shadow:rgba(10,22,40,.14);
   --scrim:rgba(10,22,40,.5);
+  --bar:#0A1628;         /* now-playing bar */
+  --bar-line:#0A1628;
+  --bar-text:#FFFFFF;
+  --bar-mute:#A9B4C6;
+  --bar-hover:rgba(255,255,255,.1);
+  --np-h:76px;           /* height of the now-playing bar */
   min-height:100vh;background:var(--bg);color:var(--text);font-family:'Barlow','Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:1.4}
 .rp *{box-sizing:border-box}
 .rp :where(button){font:inherit;color:inherit;cursor:pointer;border:0;background:none;padding:0}
@@ -1263,8 +1326,8 @@ const CSS = `
 .rp-dot.is-ok{background:var(--ok)}
 
 /* layout */
-.rp-shell{display:grid;grid-template-columns:276px minmax(0,1fr) 350px;gap:20px;padding:20px 24px 28px;max-width:1640px;margin:0 auto;align-items:start}
-.rp-side,.rp-right{display:flex;flex-direction:column;gap:16px;position:sticky;top:96px;max-height:calc(100vh - 110px);overflow:auto}
+.rp-shell{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;padding:20px 24px calc(var(--np-h) + 28px);max-width:1440px;margin:0 auto;align-items:start}
+.rp-right{display:flex;flex-direction:column;gap:16px;position:sticky;top:96px;max-height:calc(100vh - 96px - var(--np-h) - 20px);overflow:auto}
 .rp-card{background:var(--surface);border-radius:14px;padding:18px;border:1px solid var(--line)}
 .rp-card-title{font-size:22px;margin-bottom:12px}
 .rp-card-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
@@ -1360,7 +1423,7 @@ const CSS = `
 .rp-empty p{max-width:430px;color:var(--mute)}
 
 /* generate bar */
-.rp-bar{position:sticky;bottom:16px;z-index:5;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:0 8px 28px var(--shadow);display:flex;flex-direction:column;gap:12px;margin-top:6px}
+.rp-bar{position:sticky;bottom:calc(var(--np-h) + 12px);z-index:5;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:0 8px 28px var(--shadow);display:flex;flex-direction:column;gap:12px;margin-top:6px}
 .rp-bar-row{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
 .rp-primary{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:230px;height:52px;padding:0 24px;border-radius:12px;background:var(--red-btn)!important;color:var(--on-ink);font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:22px}
 .rp-primary:hover:not(:disabled){background:var(--red-d)!important}
@@ -1415,13 +1478,61 @@ const CSS = `
 .rp-eps li:hover:not(.is-on){background:var(--surface-2)}
 
 /* admin page */
-.rp-admin{max-width:760px;margin:0 auto;padding:24px;display:flex;flex-direction:column;gap:16px}
+.rp-admin{max-width:760px;margin:0 auto;padding:24px 24px calc(var(--np-h) + 28px);display:flex;flex-direction:column;gap:16px}
 .rp-stats{display:flex;flex-direction:column;margin:0}
 .rp-stats div{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid var(--line)}
 .rp-stats div:first-child{border-top:0}
 .rp-stats dt{color:var(--mute)}
 .rp-stats dd{margin:0;font-weight:600;text-align:right}
 a.rp-voice-pill{color:inherit;text-decoration:none}
+
+/* mode switch and team chips (top of Make an episode) */
+.rp-modeswitch{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:4px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)}
+.rp-modeswitch button{display:flex;align-items:center;justify-content:center;gap:8px;padding:10px 10px;border-radius:9px;color:var(--mute);font-family:'Barlow Condensed','Arial Narrow',sans-serif;font-weight:700;font-size:19px;line-height:1}
+.rp-modeswitch button:hover:not(.is-on){color:var(--text)}
+.rp-modeswitch button.is-on{background:var(--surface);color:var(--text);box-shadow:0 1px 3px var(--shadow)}
+.rp-modeswitch button.is-on svg{color:var(--red)}
+.rp-mode-blurb{margin-top:-8px}
+.rp-teamrow{display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:12px;border:1px solid var(--line);background:var(--surface-2)}
+.rp-teamrow-head{display:flex;justify-content:space-between;align-items:center}
+.rp-teamrow-head b{font-size:19px}
+.rp-chips{display:flex;flex-wrap:wrap;gap:8px}
+.rp-teamchip{display:inline-flex;align-items:center;border:1.5px solid var(--line);border-radius:999px;background:var(--surface)}
+.rp-teamchip.is-on{border-color:var(--red);background:var(--red-soft)}
+.rp-teamchip-main{display:inline-flex;align-items:center;gap:8px;padding:5px 4px 5px 6px}
+.rp-teamchip-main span{font-size:17px;white-space:nowrap}
+.rp-teamchip-x{width:26px;height:26px;margin-right:3px}
+
+/* now-playing bar: pinned to the bottom of every page */
+.rp-np{position:fixed;left:0;right:0;bottom:0;z-index:30;height:var(--np-h);background:var(--bar);color:var(--bar-text);border-top:1px solid var(--bar-line)}
+.rp-np-inner{height:100%;max-width:1440px;margin:0 auto;padding:0 24px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:16px}
+.rp-np.is-idle .rp-np-inner{display:flex;justify-content:center}
+.rp-np-idle{color:var(--bar-mute);font-size:14px}
+.rp-np-line{position:absolute;left:0;right:0;top:-3px;height:6px;cursor:pointer;display:flex;align-items:center}
+.rp-np-line::before{content:"";position:absolute;left:0;right:0;top:2px;height:3px;background:rgba(255,255,255,.18);transition:height .15s,top .15s}
+.rp-np-line span{position:relative;height:3px;background:var(--red);transition:height .15s}
+.rp-np-line:hover::before,.rp-np-line:focus-visible::before{height:6px;top:0}
+.rp-np-line:hover span,.rp-np-line:focus-visible span{height:6px}
+.rp-np-info{display:flex;align-items:center;gap:12px;min-width:0;text-align:left;padding:6px 8px;margin-left:-8px;border-radius:10px}
+.rp-np-info:hover{background:var(--bar-hover)}
+.rp-np-logos{display:flex;gap:4px;flex:none}
+.rp-np-text{min-width:0;display:flex;flex-direction:column}
+.rp-np-text b{font-size:19px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-np-text span{font-size:13px;color:var(--bar-mute);font-variant-numeric:tabular-nums}
+.rp-np-ctrls{display:flex;align-items:center;gap:10px}
+.rp-np-play{width:48px;height:48px;border-radius:50%;background:var(--red-btn)!important;color:#fff;display:grid;place-items:center;flex:none}
+.rp-np-play:hover{background:var(--red-d)!important}
+.rp-np-btn{min-width:38px;height:38px;padding:0 8px;border-radius:9px;display:inline-grid;place-items:center;color:var(--bar-text);font-weight:600;font-size:14px;text-decoration:none}
+.rp-np-btn:hover{background:var(--bar-hover)}
+.rp-np-extra{display:flex;justify-content:flex-end;align-items:center;gap:4px}
+.rp-np :focus-visible{outline-color:#FFFFFF!important}
+
+/* episode details panel, opens above the bar */
+.rp-sheet{position:fixed;right:24px;bottom:calc(var(--np-h) + 12px);z-index:29;width:440px;max-width:calc(100vw - 32px);max-height:calc(100vh - var(--np-h) - 110px);overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 16px 40px var(--shadow);display:flex;flex-direction:column;gap:10px}
+.rp-sheet-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.rp-sheet-sub{font-size:19px;margin-top:4px}
+.rp-sheet .rp-script{margin-top:0;max-height:none}
+.rp-sheet .rp-noaudio{margin-bottom:0}
 
 /* modals */
 .rp-scrim{position:fixed;inset:0;background:var(--scrim);display:grid;place-items:center;z-index:50;padding:16px}
@@ -1467,6 +1578,8 @@ a.rp-voice-pill{color:inherit;text-decoration:none}
     --wave:#3A5075;
     --shadow:rgba(0,0,0,.45);
     --scrim:rgba(2,6,14,.72);
+    --bar:#1A2B46;
+    --bar-line:#2E4468;
   }
   /* the logo's referee is dark, so the logo sits on a small white badge */
   .rp-logo,.rp-idle img,.rp-empty img{background:#FFFFFF;border-radius:12px;padding:4px 8px}
@@ -1477,21 +1590,30 @@ a.rp-voice-pill{color:inherit;text-decoration:none}
 }
 
 /* responsive */
-@media (max-width:1240px){
-  .rp-shell{grid-template-columns:260px minmax(0,1fr)}
-  .rp-right{grid-column:1 / -1;position:static;max-height:none;display:grid;grid-template-columns:1fr 1fr;align-items:start}
+@media (max-width:1100px){
   .rp-tagline{display:none}
+}
+@media (max-width:980px){
+  .rp-shell{grid-template-columns:1fr}
+  .rp-right{position:static;max-height:none}
 }
 @media (max-width:900px){
   .rp-head{flex-wrap:wrap;gap:6px 14px;padding:8px 14px}
   .rp-tabs{order:3;flex-basis:100%;justify-content:flex-start;overflow-x:auto;flex-wrap:nowrap}
   .rp-tab{font-size:19px;white-space:nowrap}
   .rp-voice-pill{margin-left:auto}
-  .rp-shell{grid-template-columns:1fr;padding:14px}
-  .rp-side,.rp-right{position:static;max-height:none}
-  .rp-right{display:flex}
+  .rp-shell{padding:14px 14px calc(var(--np-h) + 24px)}
   .rp-title{font-size:36px}
   .rp-primary{width:100%}
 }
-@media (prefers-reduced-motion:reduce){.rp-skel,.rp-spin{animation:none}}
+@media (max-width:640px){
+  .rp{--np-h:68px}
+  .rp-modeswitch button{flex-direction:column;gap:4px;font-size:16px;padding:9px 4px}
+  .rp-np-inner{grid-template-columns:minmax(0,1fr) auto auto;padding:0 12px;gap:8px}
+  .rp-np-wide,.rp-np-extra .rp-np-btn:not(:last-child){display:none}
+  .rp-np-logos{display:none}
+  .rp-np-text b{font-size:17px}
+  .rp-sheet{left:8px;right:8px;width:auto;max-width:none;bottom:calc(var(--np-h) + 8px)}
+}
+@media (prefers-reduced-motion:reduce){.rp-skel,.rp-spin{animation:none}.rp-np-line::before,.rp-np-line span{transition:none}}
 `;
