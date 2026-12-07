@@ -1,7 +1,7 @@
 // Replay back-end (Cloudflare Worker).
 // Jobs:
 //   /api/health  - says whether the secret keys are saved (never shows the keys)
-//   /api/script  - writes a podcast script with Claude, using the server's key
+//   /api/script  - writes a podcast script with Claude, then fact-checks it against the data
 //   /api/admin/status - status for the admin page (no keys shown)
 // The browser sends only the game data. The prompts live here, so the key
 // can only ever be used to write Replay scripts.
@@ -41,7 +41,7 @@ const SPORT_NOTES = {
   MLB: "For MLB games: pick the angle that fits each game. A pitchers' duel when runs were scarce and a pitcher stands out in topPerformers; home runs and big innings, using scoringPlays and periodScores to name the inning that swung it; or late-inning drama, meaning a lead change in the seventh inning or later, a comeback, or a walk-off. Only call it a walk-off if the home team's last scoring play came in the final inning and put them ahead. Mention a save only if the data names one. Say innings the way they are spoken, like 'the bottom of the eighth'.",
 };
 
-/* ---------- Replay's AI hosts and weekly segments ----------
+/* ---------- Replay's hosts and weekly segments ----------
    Suggested by a tester (Dec 6). Names checked against real athletes and broadcasters. */
 const HOSTS = {
   NFL: { name: "Hank Mercer", sport: "football", phrases: ["Coffee's hot, the film's rolling.", "Let's go to the tape."] },
@@ -58,7 +58,7 @@ function hostNoteFor(mode, data) {
   if (!h) return "";
   const phrases = h.phrases.map((p) => `'${p}'`).join(" and ");
   const signOff = sport === "NFL" ? "'That's your Instant Replay. See you next Monday morning.'" : "'That's your Instant Replay.'";
-  return `\n\nHost: you are ${h.name}, Replay's AI host for ${h.sport}. In the opening lines, introduce yourself as Replay's AI host, for example 'I'm ${h.name}, your Replay AI host.' Work in ${h.phrases.length > 1 ? "these catchphrases where they fit" : "this catchphrase where it fits"} naturally, using each one at most once: ${phrases} End with this exact sign-off: ${signOff}`;
+  return `\n\nHost: you are ${h.name}, Replay's host for ${h.sport}. In the opening lines, introduce yourself as Replay's host, for example 'I'm ${h.name}, your Replay host.' Work in ${h.phrases.length > 1 ? "these catchphrases where they fit" : "this catchphrase where it fits"} naturally, using each one at most once: ${phrases} End with this exact sign-off: ${signOff}`;
 }
 
 // Three short segments in League Recaps, after the games and before the closing take.
@@ -69,7 +69,7 @@ function segmentNoteFor(mode, data) {
 }
 
 // Accuracy checks for every episode, added after tester review of a Week 12 script (Dec 6).
-const ACCURACY_NOTE = "\n\nAccuracy checks: whenever you mention a score or a change in the score, make sure the numbers add up using scoringPlays and the final score. Only say a team tied it or took the lead if the data shows that score, and do not skip a score that was needed to get from one number to the next. Do not mention team or player history, streaks, all-time or season records, rankings, or comparisons such as 'one of the better defenses' unless they appear in the data, and that includes your reasons for Replay's picks. Always call a team by its nickname, such as the Giants or the Jets, never only by a city that two teams share, like New York or Los Angeles. Say player names without suffixes: Joe Milton, not Joe Milton the Third.";
+const ACCURACY_NOTE = "\n\nAccuracy checks: whenever you mention a score or a change in the score, make sure the numbers add up using scoringPlays and the final score. Only say a team tied it or took the lead if the data shows that score, and do not skip a score that was needed to get from one number to the next. Do not mention team or player history, streaks, all-time or season records, rankings, or comparisons such as 'one of the better defenses' unless they appear in the data, and that includes your reasons for Replay's picks. Always call a team by its nickname, such as the Giants or the Jets, never only by a city that two teams share, like New York or Los Angeles. Say player names without suffixes: Joe Milton, not Joe Milton the Third. For a comeback or a back-and-forth game, tell it by the start and the finish: how far behind the winner was, the one or two plays that turned it, and how it ended. Do not walk through every score in order, and keep to two or three numbers per game.";
 
 // Which sports are in this episode's data (works for all three episode types).
 function sportsIn(data) {
@@ -115,6 +115,60 @@ async function adminStatus(env) {
   });
 }
 
+/* ---------- Fact-check step ----------
+   After the script is written, Claude checks it against the same ESPN data and
+   fixes anything the data doesn't support. If this step fails, the original
+   script is used, so an episode is never lost. */
+const FACT_CHECK_PROMPT = `You are the fact-checker for Replay, a sports podcast. Below are the game data and a podcast script written from it. Check every claim in the script against the data: scores, the order of scores and whether they add up, player names, teams, stats, plays, records, and which team did what. Also flag anything the data does not contain, such as team history, rankings or streaks.
+
+Fix only what is wrong or unsupported, with the smallest change that makes it true, or by removing the claim. Keep everything else exactly as written, including the host's introduction, catchphrases, segment names, sign-off, tone and length. Do not add new facts. Keep calling a team by its nickname, and keep player names without suffixes.
+
+Reply with the full corrected script and nothing before it. Then a line containing only ---CHANGES--- and then one short line per fix saying what you changed, or the word None.
+
+Data: {game_data}
+
+Script:
+{script}`;
+
+async function askClaude(env, content) {
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": env.ANTHROPIC_API_KEY,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 2000, messages: [{ role: "user", content }] }),
+  });
+  if (!r.ok) {
+    const err = new Error(`Anthropic ${r.status}`);
+    err.status = r.status;
+    console.log("Anthropic error", r.status, await r.text().catch(() => ""));
+    throw err;
+  }
+  const d = await r.json();
+  return (d.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
+}
+
+// Returns { script, factCheck }. Falls back to the original script if anything looks off.
+async function factCheck(env, data, original) {
+  try {
+    const out = await askClaude(env, FACT_CHECK_PROMPT.replace("{game_data}", () => JSON.stringify(data)).replace("{script}", () => original));
+    const [scriptPart, changesPart = ""] = out.split(/^\s*---CHANGES---\s*$/m);
+    let checked = (scriptPart || "").trim();
+    // Drop a stray opening line like "Here is the corrected script:" if one sneaks in.
+    if (/^here('s| is)[^\n]*:\s*\n/i.test(checked)) checked = checked.replace(/^[^\n]*\n/, "").trim();
+    const changes = changesPart.split("\n").map((l) => l.replace(/^[-*•\d.)\s]+/, "").trim()).filter((l) => l && !/^none\.?$/i.test(l));
+    // Safety: a checked script that is much shorter than the original probably went wrong.
+    if (!checked || checked.length < original.length * 0.7) {
+      return { script: original, factCheck: { checked: false, note: "The fact-check reply looked incomplete, so the original script was kept." } };
+    }
+    return { script: checked, factCheck: { checked: true, changes: changes.slice(0, 20) } };
+  } catch (e) {
+    return { script: original, factCheck: { checked: false, note: "The fact-check step didn't run, so this is the original script." } };
+  }
+}
+
 async function writeScript(request, env) {
   if (request.method !== "POST") return json({ error: "Use POST." }, 405);
   if (!env.ANTHROPIC_API_KEY) return json({ error: "The server's Anthropic key isn't set up yet." }, 500);
@@ -139,33 +193,23 @@ async function writeScript(request, env) {
     return json({ error: `Replay has written its ${DAILY_SCRIPT_LIMIT} scripts for today. Please try again after midnight Eastern time.`, limitReached: true }, 429);
   }
 
-  // 3. Ask Claude.
-  const r = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
-      model: "claude-sonnet-4-6",
-      max_tokens: 2000,
-      messages: [{ role: "user", content: buildPrompt({ mode, data, teamList, teamName }) }],
-    }),
-  });
-  if (!r.ok) {
-    console.log("Anthropic error", r.status, await r.text().catch(() => ""));
-    if (r.status === 401) return json({ error: "The server's Anthropic key was rejected." }, 502);
-    if (r.status === 429 || r.status === 529) return json({ error: "Claude is busy right now. Please try again in a minute." }, 503);
-    return json({ error: `Script generation failed (${r.status}).` }, 502);
+  // 3. Ask Claude to write the script.
+  let draft;
+  try {
+    draft = await askClaude(env, buildPrompt({ mode, data, teamList, teamName }));
+  } catch (e) {
+    if (e.status === 401) return json({ error: "The server's Anthropic key was rejected." }, 502);
+    if (e.status === 429 || e.status === 529) return json({ error: "Claude is busy right now. Please try again in a minute." }, 503);
+    return json({ error: `Script generation failed (${e.status || "network"}).` }, 502);
   }
-  const d = await r.json();
-  const script = (d.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
-  if (!script) return json({ error: "Claude returned an empty script." }, 502);
+  if (!draft) return json({ error: "Claude returned an empty script." }, 502);
+
+  // 3b. Fact-check it against the same data.
+  const { script, factCheck: check } = await factCheck(env, data, draft);
 
   // 4. Count it only once a script was actually written. Old counts delete themselves after 2 days.
   await env.LIMITS.put(key, String(used + 1), { expirationTtl: 60 * 60 * 48 });
-  return json({ script, usedToday: used + 1, dailyLimit: DAILY_SCRIPT_LIMIT });
+  return json({ script, factCheck: check, usedToday: used + 1, dailyLimit: DAILY_SCRIPT_LIMIT });
 }
 
 export default {
