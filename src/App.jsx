@@ -354,7 +354,7 @@ async function requestScript(payload) {
   try { d = await r.json(); } catch { /* not JSON */ }
   if (!d) throw new Error(r.status === 404 ? "Script writing only works at replaysports.dev." : `Script generation failed (${r.status}).`);
   if (!r.ok || !d.script) throw new Error(d.error || `Script generation failed (${r.status}).`);
-  return d.script;
+  return d; // { script, factCheck }
 }
 
 /* ==========================================================================
@@ -734,14 +734,14 @@ export default function App() {
       // 2. Script (note when the ESPN data was pulled, for the source line under the script)
       const fetchedAt = Date.now();
       setStage(2);
-      const script = await requestScript(payload);
+      const { script, factCheck } = await requestScript(payload);
       const words = script.split(/\s+/).length;
 
       // 3. Save the script as an episode, then make audio if it fits the credit limits.
       const id = Date.now().toString(36);
       const ep = {
         id, title, subtitle, mode, sport: mode === "myteams" ? null : mode === "single" ? focus.sport : tab,
-        createdAt: Date.now(), duration: Math.round(words / 2.5), script, chars: script.length,
+        createdAt: Date.now(), duration: Math.round(words / 2.5), script, chars: script.length, factCheck: factCheck || null,
         hasAudio: false, logos: logos.filter(Boolean), fetchedAt,
       };
       const next = [ep, ...episodes];
@@ -899,7 +899,7 @@ export default function App() {
 
   const peaks = playback && (playback.peaks || (playback.url ? pseudoPeaks(playback.ep.id) : null));
   const progress = dur ? time / dur : 0;
-  const stepLabels = settings.key ? ["Fetching scores…", "Generating script…", "Creating audio…"] : ["Fetching scores…", "Generating script…"];
+  const stepLabels = settings.key ? ["Fetching scores…", "Writing and fact-checking script…", "Creating audio…"] : ["Fetching scores…", "Writing and fact-checking script…"];
   const tabs = [["all", "All"], ["nfl", "NFL"], ["nba", "NBA"], ["mlb", "MLB"], ["nhl", "NHL"], ["mine", "★ My Teams"]];
   const heading = tab === "all" ? "All sports" : tab === "mine" ? "My teams" : `${SPORTS[tab].label} scoreboard`;
   const span = tab === "mine" || tab === "nfl" ? 7 : 1;
@@ -1119,7 +1119,7 @@ export default function App() {
             <div className="rp-bar-row">
               <div>
                 <b className="rp-h" style={{ fontSize: 20 }}>{barText}</b>
-                <p className="rp-small">{gate || (settings.key ? `Ready when you are. Takes about a minute.${budget ? ` About ${fmtNum(remaining)} ElevenLabs credits left this month.` : ""}` : "Ready when you are. Takes about 30 seconds.")}</p>
+                <p className="rp-small">{gate || (settings.key ? `Ready when you are. Takes about a minute and a half.${budget ? ` About ${fmtNum(remaining)} ElevenLabs credits left this month.` : ""}` : "Ready when you are. Takes about a minute.")}</p>
               </div>
               <div className="rp-bar-btns">
               {mode === "league" && <button className="rp-ghost rp-ghost-lg" disabled={stage > 0} onClick={() => chooseMode("myteams")}>My teams only</button>}
@@ -1197,6 +1197,14 @@ export default function App() {
           <h3 className="rp-h rp-sheet-sub">Script</h3>
           <div className="rp-script">{playback.ep.script}</div>
           <p className="rp-small rp-source">{sourceLine(playback.ep)}</p>
+          {playback.ep.factCheck && (playback.ep.factCheck.checked ? (
+            playback.ep.factCheck.changes && playback.ep.factCheck.changes.length ? (
+              <details className="rp-factcheck">
+                <summary className="rp-small">Fact-checked against the ESPN data: {playback.ep.factCheck.changes.length} {playback.ep.factCheck.changes.length === 1 ? "fix" : "fixes"}</summary>
+                <ul>{playback.ep.factCheck.changes.map((c, i) => <li key={i} className="rp-small">{c}</li>)}</ul>
+              </details>
+            ) : <p className="rp-small">Fact-checked against the ESPN data: no fixes needed.</p>
+          ) : <p className="rp-small">{playback.ep.factCheck.note}</p>)}
         </section>
       )}
 
@@ -1476,6 +1484,10 @@ const CSS = `
 .rp-ep-main b{display:block;font-size:18px;line-height:1.1}
 .rp-ep-play{flex:none;width:32px;height:32px;border-radius:50%;background:var(--ink);display:grid;place-items:center}
 .rp-eps li:hover:not(.is-on){background:var(--surface-2)}
+
+/* fact-check line in the episode details */
+.rp-factcheck summary{cursor:pointer;display:list-item}
+.rp-factcheck ul{list-style:disc;padding-left:20px;margin-top:6px;display:flex;flex-direction:column;gap:4px}
 
 /* admin page */
 .rp-admin{max-width:760px;margin:0 auto;padding:24px 24px calc(var(--np-h) + 28px);display:flex;flex-direction:column;gap:16px}
